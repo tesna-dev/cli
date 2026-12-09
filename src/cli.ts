@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+import { baseRef, type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, proveCommit, storyKeys } from "./prove.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
@@ -20,9 +21,14 @@ Commands:
   story <KEY>          A story with its acceptance criteria and test cases
   start <KEY>          Claim a To Do story and move it to In Progress
   draft <file|->       Send a drafted breakdown (JSON, see draft --help) and get its review link
+  prove [KEY...]       Run the linked tests before and after this branch's change. Each must fail
+                       before and pass after. Without keys, proves the stories named in the branch
+                       and its commits. With a CI key (tsn_), uploads the results for this commit.
 
 Options:
   --json               Machine-readable output
+  --base <ref>         Branch to compare against in prove (default origin/main)
+  --env <name>         Environment for uploaded results (default from tesna.yaml, else Web)
   --help               Show help
 
 Environment:
@@ -132,6 +138,8 @@ Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`np
 
 - Before coding a story, read it with \`npx tesna story <KEY> --json\` and build until its test cases pass.
 - Claim it first with \`npx tesna start <KEY>\`.
+- Write an automated test for each test case, named with its test key, and link it in Tesna.
+- Before opening a pull request, run \`npx tesna prove <KEY>\` and keep going until every test case is proven: it must fail without your change and pass with it.
 - When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx tesna draft\` (see \`npx tesna draft --help\`) and give me the review link before writing code.
 - Never change or delete a test case to get green; propose the change in Tesna instead.
 `;
@@ -223,7 +231,13 @@ export async function run(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { json: { type: "boolean" }, help: { type: "boolean" }, project: { type: "string" } },
+    options: {
+      json: { type: "boolean" },
+      help: { type: "boolean" },
+      project: { type: "string" },
+      base: { type: "string" },
+      env: { type: "string" },
+    },
   });
   const [command, arg] = positionals;
   const json = Boolean(values.json);
@@ -288,7 +302,81 @@ export async function run(argv: string[]): Promise<number> {
       out(res, () => console.log(`${res.message ?? "Drafted."}\nReview: ${res.review_url}`));
       return EXIT.ok;
     }
+    case "prove":
+      return prove(positionals.slice(1), values, json);
     default:
       throw new CliError(`Unknown command "${command}". Run \`tesna --help\`.`, EXIT.usage);
   }
+}
+
+async function prove(keys: string[], values: { base?: string; env?: string; project?: string }, json: boolean) {
+  const config = parseYaml((await readText("tesna.yaml")) ?? "");
+  const project = values.project ?? config.project;
+  if (!project) throw new CliError("No project. Run `tesna init` first.", EXIT.usage);
+  if (!config.test) {
+    throw new CliError(
+      "Add a test command to tesna.yaml, with {files} for the test files and {junit} for a JUnit report, e.g.\n" +
+        "  test: npx vitest run {files} --reporter=junit --outputFile={junit}\n" +
+        "  test: node --test --test-reporter=junit --test-reporter-destination={junit} {files}",
+      EXIT.usage,
+    );
+  }
+  let run;
+  try {
+    run = await proveCommit({
+      base: await baseRef(values.base),
+      template: config.test,
+      tests: globToRegex(config.tests ?? DEFAULT_TESTS),
+      install: config.install,
+      quiet: json,
+    });
+  } catch (e) {
+    throw new CliError(e instanceof Error ? e.message : String(e), EXIT.usage);
+  }
+  const wanted = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(run.refs, project);
+  if (!wanted.length) {
+    throw new CliError(`No story to prove. Pass keys (tesna prove ${project}-12), or name the story in the branch or a commit.`, EXIT.usage);
+  }
+  const cases: Case[] = [];
+  for (const story of wanted) {
+    const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
+    const body = (await res.json().catch(() => ({}))) as { error?: string; test_cases?: { title: string; test_key: string | null }[] };
+    if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+    for (const t of body.test_cases ?? []) {
+      cases.push({ story, title: t.title, test_key: t.test_key });
+    }
+  }
+  const verdicts = judge(cases, run.before, run.after);
+  const automated = verdicts.filter((v) => v.verdict !== "not_automated");
+  const ok = automated.length > 0 && automated.every((v) => v.verdict === "proven");
+
+  const { token } = await settings();
+  let uploaded: number | undefined;
+  if (token?.startsWith("tsn_") && automated.length) {
+    const env = values.env ?? config.env ?? "Web";
+    const query = new URLSearchParams({ project, env, sha: run.head });
+    const res = await request(`/api/v1/runs/ingest?${query}`, {
+      method: "POST",
+      body: JSON.stringify({
+        results: automated.map((v) => ({
+          key: v.test_key,
+          status: v.verdict === "proven" ? "passed" : "failed",
+          message: v.verdict === "proven" ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
+        })),
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { matched?: number; error?: string };
+    if (!res.ok) throw new CliError(`Tesna didn't accept the results: ${body.error ?? res.status}`, EXIT.failed);
+    uploaded = body.matched ?? 0;
+  }
+
+  const result = { commit: run.head, base: run.mergeBase, stories: wanted, ok, uploaded, verdicts };
+  if (json) console.log(JSON.stringify(result, null, 2));
+  else {
+    console.log(`Proving ${wanted.join(", ")} on ${run.head.slice(0, 7)} against ${run.mergeBase.slice(0, 7)}\n`);
+    for (const v of verdicts) console.log(`${v.verdict === "proven" ? "✓" : v.verdict === "not_automated" ? "·" : "✗"} ${v.story}  ${v.title}\n    ${LABEL[v.verdict]}`);
+    const proven = verdicts.filter((v) => v.verdict === "proven").length;
+    console.log(`\n${proven} of ${verdicts.length} test cases proven.${uploaded === undefined ? " Results upload from CI (a tsn_ key)." : ` Uploaded ${uploaded} results for ${run.head.slice(0, 7)}.`}`);
+  }
+  return ok ? EXIT.ok : EXIT.failed;
 }

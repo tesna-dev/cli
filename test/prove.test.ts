@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { globToRegex, judge, parseJUnit, parseYaml, storyKeys, testCommand } from "../src/prove.ts";
+
+test("reads outcomes from JUnit by name and by classname.name", () => {
+  const xml = `<testsuites><testsuite name="s">
+    <testcase classname="gift" name="che-1.partial" time="0.1"/>
+    <testcase name="che-1.wrong-code"><failure message="boom">x</failure></testcase>
+    <testcase name="che-1.later"><skipped/></testcase>
+  </testsuite></testsuites>`;
+  const r = parseJUnit(xml);
+  assert.equal(r.get("che-1.partial"), "passed");
+  assert.equal(r.get("gift.che-1.partial"), "passed");
+  assert.equal(r.get("che-1.wrong-code"), "failed");
+  assert.equal(r.get("che-1.later"), "skipped");
+});
+
+test("a test case is proven only when it fails before and passes after", () => {
+  const cases = [
+    { story: "CHE-1", title: "Partial", test_key: "k1" },
+    { story: "CHE-1", title: "Always green", test_key: "k2" },
+    { story: "CHE-1", title: "Broken", test_key: "k3" },
+    { story: "CHE-1", title: "Never ran", test_key: "k4" },
+    { story: "CHE-1", title: "Manual", test_key: null },
+    { story: "CHE-1", title: "New file", test_key: "k5" },
+  ];
+  const before = new Map([["k1", "failed"], ["k2", "passed"], ["k3", "failed"]] as const);
+  const after = new Map([["k1", "passed"], ["k2", "passed"], ["k3", "failed"], ["k5", "passed"]] as const);
+  assert.deepEqual(
+    judge(cases, new Map(before), new Map(after)).map((v) => v.verdict),
+    ["proven", "proves_nothing", "fails", "not_run", "not_automated", "proven"],
+  );
+});
+
+test("finds story keys in branch names and commit messages", () => {
+  assert.deepEqual(storyKeys("che-12-gift-cards\nFix CHE-12 and CHE-3, not CHEX-4", "CHE"), ["CHE-12", "CHE-3"]);
+});
+
+test("test file globs and command placeholders", () => {
+  const re = globToRegex("**/*.test.* tests/**");
+  assert.ok(re.test("src/gift.test.ts"));
+  assert.ok(re.test("gift.test.js"));
+  assert.ok(re.test("tests/e2e/pay.ts"));
+  assert.ok(!re.test("src/gift.ts"));
+  assert.equal(testCommand("run {files} --out={junit}", ["a b.ts", "c.ts"], "/tmp/j.xml"), "run 'a b.ts' 'c.ts' --out='/tmp/j.xml'");
+});
+
+test("reads tesna.yaml keys", () => {
+  assert.deepEqual(parseYaml('project: CHE\ntest: "npx vitest run {files}"\nenv: Web\n'), {
+    project: "CHE",
+    test: "npx vitest run {files}",
+    env: "Web",
+  });
+});
