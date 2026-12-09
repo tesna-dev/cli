@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { globToRegex, judge, parseJUnit, parseYaml, storyKeys, testCommand } from "../src/prove.ts";
+import { globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, testCommand } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -22,18 +22,20 @@ test("a test case is proven only when it fails before and passes after", () => {
     { story: "CHE-1", title: "Broken", test_key: "k3" },
     { story: "CHE-1", title: "Never ran", test_key: "k4" },
     { story: "CHE-1", title: "Manual", test_key: null },
-    { story: "CHE-1", title: "New file", test_key: "k5" },
+    { story: "CHE-1", title: "No baseline", test_key: "k5" },
+    { story: "CHE-1", title: "Skipped before", test_key: "k6" },
   ];
-  const before = new Map([["k1", "failed"], ["k2", "passed"], ["k3", "failed"]] as const);
-  const after = new Map([["k1", "passed"], ["k2", "passed"], ["k3", "failed"], ["k5", "passed"]] as const);
+  const before = new Map([["k1", "failed"], ["k2", "passed"], ["k3", "failed"], ["k6", "skipped"]] as const);
+  const after = new Map([["k1", "passed"], ["k2", "passed"], ["k3", "failed"], ["k5", "passed"], ["k6", "passed"]] as const);
   assert.deepEqual(
     judge(cases, new Map(before), new Map(after)).map((v) => v.verdict),
-    ["proven", "proves_nothing", "fails", "not_run", "not_automated", "proven"],
+    ["proven", "proves_nothing", "fails", "not_run", "not_automated", "no_baseline", "no_baseline"],
   );
 });
 
 test("finds story keys in branch names and commit messages", () => {
   assert.deepEqual(storyKeys("che-12-gift-cards\nFix CHE-12 and CHE-3, not CHEX-4", "CHE"), ["CHE-12", "CHE-3"]);
+  assert.deepEqual(storyKeys("A+B-1", "A+B"), ["A+B-1"]);
 });
 
 test("test file globs and command placeholders", () => {
@@ -42,7 +44,20 @@ test("test file globs and command placeholders", () => {
   assert.ok(re.test("gift.test.js"));
   assert.ok(re.test("tests/e2e/pay.ts"));
   assert.ok(!re.test("src/gift.ts"));
-  assert.equal(testCommand("run {files} --out={junit}", ["a b.ts", "c.ts"], "/tmp/j.xml"), "run 'a b.ts' 'c.ts' --out='/tmp/j.xml'");
+  assert.equal(testCommand("run {files} --out={junit}", ["a b.ts", "c.ts"], "/tmp/j.xml", "darwin"), "run 'a b.ts' 'c.ts' --out='/tmp/j.xml'");
+  assert.equal(testCommand("run {files}", ["a b.ts"], "j", "win32"), 'run "a b.ts"');
+});
+
+test("tesna.yaml comments are not part of values, and init keeps other keys", () => {
+  assert.deepEqual(parseYaml('project: TES # main app\ntests: "**/*.test.*" # globs\n'), { project: "TES", tests: "**/*.test.*" });
+  assert.equal(setYamlKey("project: OLD\ntest: npm test\n", "project", "NEW"), "project: NEW\ntest: npm test\n");
+  assert.equal(setYamlKey("test: npm test\n", "project", "NEW"), "project: NEW\ntest: npm test\n");
+});
+
+test("uploads use the pull request's head commit, not GitHub's merge commit", () => {
+  const env = { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: "/e.json" };
+  assert.equal(prHeadSha(env, () => JSON.stringify({ pull_request: { head: { sha: "abc1234def" } } })), "abc1234def");
+  assert.equal(prHeadSha({ GITHUB_EVENT_NAME: "push", GITHUB_EVENT_PATH: "/e.json" }, () => "{}"), undefined);
 });
 
 test("reads tesna.yaml keys", () => {

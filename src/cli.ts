@@ -1,9 +1,10 @@
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
+import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { baseRef, type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, proveCommit, storyKeys } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys } from "./prove.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
@@ -112,11 +113,14 @@ export async function callTool(name: string, args: Record<string, unknown>) {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
   });
-  const body = (await res.json()) as {
-    error?: { message: string };
-    result?: { isError?: boolean; content: { type: string; text?: string }[] };
-  };
-  if (body.error) throw new CliError(body.error.message, EXIT.failed);
+  let body: { error?: { message: string } | string; result?: { isError?: boolean; content: { type: string; text?: string }[] } };
+  try {
+    body = await res.json();
+  } catch {
+    throw new CliError(`Tesna answered ${res.status} with something that isn't JSON. Is TESNA_URL right?`, EXIT.failed);
+  }
+  if (body.error) throw new CliError(typeof body.error === "string" ? body.error : body.error.message, EXIT.failed);
+  if (!res.ok) throw new CliError(`Tesna answered ${res.status}`, EXIT.failed);
   const text = body.result?.content.find((c) => c.type === "text")?.text ?? "";
   if (body.result?.isError) throw new CliError(text || `${name} failed`, EXIT.failed);
   try {
@@ -171,7 +175,7 @@ async function login(token: string | undefined) {
   const { url } = await settings();
   const value = token || (await ask(`Create a token at ${url} (Settings > Agents, "Can update progress"), then paste it: `));
   if (!value.startsWith("tsp_")) throw new CliError("That isn't an agent token. They start with tsp_.", EXIT.usage);
-  await saveConfig({ ...(await readConfig()), token: value });
+  await saveConfig({ ...(await readConfig()), token: value, ...(process.env.TESNA_URL && { url }) });
   process.env.TESNA_TOKEN = value;
   await listProjects();
   return { saved: configPath() };
@@ -190,17 +194,34 @@ async function init(project: string | undefined, json: boolean) {
     picked = projects[Number(await ask("Project number: ")) - 1];
     if (!picked) throw new CliError("No such project.", EXIT.usage);
   }
-  const { url } = await settings();
-  const yaml = `project: ${picked.key}\n${url === DEFAULT_URL ? "" : `url: ${url}\n`}`;
-  await writeFile("tesna.yaml", yaml);
+  const existing = (await readText("tesna.yaml")) ?? "";
+  await writeFile("tesna.yaml", setYamlKey(existing, "project", picked.key));
+  if (process.env.TESNA_URL) await saveConfig({ ...(await readConfig()), url: (await settings()).url });
   const files = ["AGENTS.md"];
   if ((await readText("CLAUDE.md")) !== null) files.push("CLAUDE.md");
   for (const f of files) await writeFile(f, withAgentsSection((await readText(f)) ?? ""));
   return { project: picked.key, wrote: ["tesna.yaml", ...files] };
 }
 
+function gitRoot() {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+}
+
+async function findConfig() {
+  const root = gitRoot();
+  for (let dir = process.cwd(); ; dir = dirname(dir)) {
+    const text = await readText(join(dir, "tesna.yaml"));
+    if (text !== null) return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
+    if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: "" };
+  }
+}
+
 async function projectFromYaml() {
-  return (await readText("tesna.yaml"))?.match(/^project:\s*(\S+)/m)?.[1];
+  return (await findConfig()).config.project;
 }
 
 type TestCase = { title: string; preconditions?: string; steps?: { action: string; test_data?: string; expected: string }[] };
@@ -310,7 +331,7 @@ export async function run(argv: string[]): Promise<number> {
 }
 
 async function prove(keys: string[], values: { base?: string; env?: string; project?: string }, json: boolean) {
-  const config = parseYaml((await readText("tesna.yaml")) ?? "");
+  const { config, sub } = await findConfig();
   const project = values.project ?? config.project;
   if (!project) throw new CliError("No project. Run `tesna init` first.", EXIT.usage);
   if (!config.test) {
@@ -324,7 +345,8 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   let run;
   try {
     run = await proveCommit({
-      base: await baseRef(values.base),
+      base: values.base,
+      sub,
       template: config.test,
       tests: globToRegex(config.tests ?? DEFAULT_TESTS),
       install: config.install,
@@ -348,19 +370,20 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   }
   const verdicts = judge(cases, run.before, run.after);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
+  const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = automated.length > 0 && automated.every((v) => v.verdict === "proven");
 
   const { token } = await settings();
   let uploaded: number | undefined;
-  if (token?.startsWith("tsn_") && automated.length) {
+  if (token?.startsWith("tsn_") && reportable.length) {
     const env = values.env ?? config.env ?? "Web";
-    const query = new URLSearchParams({ project, env, sha: run.head });
+    const query = new URLSearchParams({ project, env, sha: prHeadSha() ?? run.head });
     const res = await request(`/api/v1/runs/ingest?${query}`, {
       method: "POST",
       body: JSON.stringify({
-        results: automated.map((v) => ({
+        results: reportable.map((v) => ({
           key: v.test_key,
-          status: v.verdict === "proven" ? "passed" : "failed",
+          status: v.after,
           message: v.verdict === "proven" ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
         })),
       }),

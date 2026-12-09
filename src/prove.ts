@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,10 +12,20 @@ export type Config = { project?: string; env?: string; test?: string; tests?: st
 export function parseYaml(text: string): Config {
   const out: Record<string, string> = {};
   for (const line of text.split("\n")) {
-    const m = line.match(/^([a-z_]+):\s*(.*?)\s*$/);
-    if (m && m[2]) out[m[1]] = m[2].replace(/^(["'])(.*)\1$/, "$2");
+    const m = line.match(/^([a-z_]+):\s*(.*)$/);
+    if (!m) continue;
+    const quoted = m[2].match(/^(["'])(.*?)\1/);
+    const value = quoted ? quoted[2] : m[2].replace(/\s+#.*$/, "").trim();
+    if (value) out[m[1]] = value;
   }
   return out;
+}
+
+export function setYamlKey(text: string, key: string, value: string) {
+  const line = `${key}: ${value}`;
+  const re = new RegExp(`^${key}:.*$`, "m");
+  if (re.test(text)) return text.replace(re, line);
+  return `${line}\n${text}`;
 }
 
 export type Outcome = "passed" | "failed" | "skipped";
@@ -40,7 +50,7 @@ export function parseJUnit(xml: string) {
 
 export type Case = { story: string; title: string; test_key: string | null };
 export type Verdict = Case & {
-  verdict: "proven" | "proves_nothing" | "fails" | "not_run" | "not_automated";
+  verdict: "proven" | "proves_nothing" | "no_baseline" | "fails" | "not_run" | "not_automated";
   before?: Outcome | "missing";
   after?: Outcome | "missing";
 };
@@ -55,25 +65,28 @@ export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<st
     const a = find(after, c) ?? "missing";
     if (a === "missing" || a === "skipped") return { ...c, verdict: "not_run", before: b, after: a };
     if (a === "failed") return { ...c, verdict: "fails", before: b, after: a };
-    return { ...c, verdict: b === "passed" ? "proves_nothing" : "proven", before: b, after: a };
+    const verdict = b === "failed" ? "proven" : b === "passed" ? "proves_nothing" : "no_baseline";
+    return { ...c, verdict, before: b, after: a };
   });
 }
 
 export const LABEL: Record<Verdict["verdict"], string> = {
   proven: "proven: fails without the change, passes with it",
   proves_nothing: "proves nothing: passes even without the change",
+  no_baseline: "not proven: it couldn't run without the change, so nothing showed it failing there",
   fails: "fails on this commit",
   not_run: "no test ran for it",
   not_automated: "not automated yet",
 };
 
 export function storyKeys(text: string, projectKey: string) {
-  const re = new RegExp(`\\b${projectKey}-(\\d+)\\b`, "gi");
+  const escaped = projectKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`\\b${escaped}-(\\d+)\\b`, "gi");
   return [...new Set([...text.matchAll(re)].map((m) => `${projectKey.toUpperCase()}-${m[1]}`))];
 }
 
-export function testCommand(template: string, files: string[], junit: string) {
-  const quote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+export function testCommand(template: string, files: string[], junit: string, platform = process.platform) {
+  const quote = (s: string) => (platform === "win32" ? `"${s.replaceAll('"', '""')}"` : `'${s.replaceAll("'", `'\\''`)}'`);
   return template.replaceAll("{files}", files.map(quote).join(" ")).replaceAll("{junit}", quote(junit));
 }
 
@@ -81,8 +94,15 @@ async function git(args: string[], cwd = process.cwd()) {
   return (await exec("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
 
-export async function baseRef(explicit?: string) {
+export async function baseRef(explicit?: string, env = process.env) {
   if (explicit) return explicit;
+  if (env.GITHUB_BASE_REF) {
+    const ref = `origin/${env.GITHUB_BASE_REF}`;
+    await git(["rev-parse", "--verify", "--quiet", ref]).catch(() =>
+      git(["fetch", "--no-tags", "origin", `${env.GITHUB_BASE_REF}:refs/remotes/${ref}`]),
+    );
+    return ref;
+  }
   for (const ref of ["origin/main", "origin/master", "main", "master"]) {
     try {
       await git(["rev-parse", "--verify", "--quiet", ref]);
@@ -99,7 +119,17 @@ function shell(command: string, cwd: string, quiet: boolean) {
   });
 }
 
-async function checkout(commit: string, root: string, overlay: { path: string; from: string }[], install?: string) {
+export function prHeadSha(env = process.env, read = (p: string) => readFileSync(p, "utf8")) {
+  if (!env.GITHUB_EVENT_PATH || !/^pull_request/.test(env.GITHUB_EVENT_NAME ?? "")) return undefined;
+  try {
+    const sha = JSON.parse(read(env.GITHUB_EVENT_PATH)).pull_request?.head?.sha;
+    return typeof sha === "string" && /^[0-9a-f]{7,40}$/i.test(sha) ? sha : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function checkout(commit: string, root: string, sub: string, overlay: { path: string; from: string }[], install?: string) {
   const dir = await mkdtemp(join(tmpdir(), "tesna-prove-"));
   await git(["worktree", "add", "--detach", "--force", dir, commit], root);
   for (const file of overlay) {
@@ -108,8 +138,19 @@ async function checkout(commit: string, root: string, overlay: { path: string; f
     const { stdout } = await exec("git", ["show", `${file.from}:${file.path}`], { cwd: root, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
     await writeFile(target, stdout);
   }
-  if (install) await shell(install, dir, true);
-  else if (existsSync(join(root, "node_modules"))) await symlink(join(root, "node_modules"), join(dir, "node_modules"), "dir");
+  if (install) {
+    const code = await shell(install, join(dir, sub), true);
+    if (code !== 0) {
+      await git(["worktree", "remove", "--force", dir], root).catch(() => rm(dir, { recursive: true, force: true }));
+      throw new Error(`\`${install}\` failed with exit code ${code} in a clean checkout of ${commit.slice(0, 7)}.`);
+    }
+  } else {
+    for (const d of new Set(["", sub])) {
+      const from = join(root, d, "node_modules");
+      const to = join(dir, d, "node_modules");
+      if (existsSync(from) && !existsSync(to)) await symlink(from, to, "dir");
+    }
+  }
   return dir;
 }
 
@@ -123,23 +164,37 @@ async function runTests(dir: string, template: string, files: string[], quiet: b
   }
 }
 
-export async function proveCommit(opts: { base: string; template: string; tests: RegExp; install?: string; quiet: boolean }) {
+export async function proveCommit(opts: {
+  base?: string;
+  sub: string;
+  template: string;
+  tests: RegExp;
+  install?: string;
+  quiet: boolean;
+}) {
   const root = await git(["rev-parse", "--show-toplevel"]);
+  if (await git(["status", "--porcelain"], root)) {
+    throw new Error("Commit your work first. prove tests commits, so its results match what you push.");
+  }
+  if ((await git(["rev-parse", "--is-shallow-repository"], root)) === "true") await git(["fetch", "--unshallow", "--no-tags", "origin"], root);
+  const base = await baseRef(opts.base);
   const head = await git(["rev-parse", "HEAD"], root);
-  const mergeBase = await git(["merge-base", opts.base, head], root);
-  const changed = (await git(["diff", "--name-only", "--diff-filter=AM", mergeBase, head], root))
+  const mergeBase = await git(["merge-base", base, head], root);
+  const prefix = opts.sub ? `${opts.sub}/` : "";
+  const changed = (await git(["diff", "--name-only", "--diff-filter=AMR", mergeBase, head], root))
     .split("\n")
-    .filter((f) => f && opts.tests.test(f));
+    .filter((f) => f.startsWith(prefix) && opts.tests.test(f.slice(prefix.length)));
+  const files = changed.map((f) => f.slice(prefix.length));
   const log = await git(["log", "--format=%s%n%b", `${mergeBase}..${head}`], root);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
   const dirs: string[] = [];
   try {
-    const beforeDir = await checkout(mergeBase, root, changed.map((path) => ({ path, from: head })), opts.install);
+    const beforeDir = await checkout(mergeBase, root, opts.sub, changed.map((path) => ({ path, from: head })), opts.install);
     dirs.push(beforeDir);
-    const afterDir = await checkout(head, root, [], opts.install);
+    const afterDir = await checkout(head, root, opts.sub, [], opts.install);
     dirs.push(afterDir);
-    const before = await runTests(beforeDir, opts.template, changed, true);
-    const after = await runTests(afterDir, opts.template, changed, opts.quiet);
+    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true);
+    const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet);
     return { root, head, mergeBase, changed, before, after, refs: `${branch}\n${log}` };
   } finally {
     for (const d of dirs) await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));

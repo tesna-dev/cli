@@ -20,7 +20,8 @@ Every command takes `--json`. Exit codes: `0` ok, `1` failed, `2` wrong usage, `
 ## Sign in
 
 Create an agent token in Tesna under **Settings › Agents** ("Can update progress"), then run `npx tesna init` and
-paste it. It's saved to `~/.config/tesna/config.json` (readable only by you). In CI, set `TESNA_TOKEN` instead.
+paste it. It's saved to `~/.config/tesna/config.json` (readable only by you), together with `TESNA_URL` if you set one.
+In CI, set `TESNA_TOKEN` instead.
 
 ## What `init` writes
 
@@ -53,8 +54,31 @@ test: npx vitest run {files} --reporter=junit --outputFile={junit}
 # env: Web                        environment for uploaded results
 ```
 
-Run from your agent, `prove` only reports. Run in CI with a CI key (`tsn_…`) as `TESNA_TOKEN`, it also uploads the
-verdicts to Tesna, so results only ever come from CI, never from the agent's own word.
+`prove` tests commits: commit your work first. Run it from your agent and it only reports. Run it in CI with a CI
+key (`tsn_…`) as `TESNA_TOKEN` and it also uploads the results for the pull request's head commit, so results only
+ever come from CI, never from the agent's own word.
+
+```yaml
+# .github/workflows/tesna.yml
+on: pull_request
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # prove needs the base branch's history
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx tesna prove
+        env:
+          TESNA_TOKEN: ${{ secrets.TESNA_TOKEN }}
+```
+
+In a monorepo, put `tesna.yaml` in the package; `prove` runs the test command there and matches test files
+relative to it.
 
 ## License
 
