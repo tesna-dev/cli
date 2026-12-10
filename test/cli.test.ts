@@ -250,7 +250,7 @@ test("prove reports phases on stderr, groups results by story and hides the runn
     assert.match(out, /✓ proven +Covers part of the order +failed → passed/);
     assert.match(out, /✓ guard: still passes +Totals keep two decimals +passed → passed/);
     assert.match(out, /✓ proven +Rejects an expired card +failed → passed/);
-    assert.match(out, /✗ fails +Pays in full +failed → failed\n +Expected values to be strictly equal:0 !== 1\n/);
+    assert.match(out, /✗ fails +Pays in full +failed → failed\n +Expected values to be strictly equal:\s*0 !== 1\n/);
     assert.match(out, /✗ proves nothing +Keeps a zero total +passed → passed/);
     assert.match(out, /Changed tests worth a look\n +! old\.test\.js[^\n]*\n +1 assertion removed, 0 added/);
     assert.match(out, /2 of 4 agreed tests proven: failed before your change, pass with it\.\n1 guard still passes\.\n\nNext:\n/);
