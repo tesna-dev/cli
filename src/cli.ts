@@ -342,9 +342,9 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
       EXIT.usage,
     );
   }
-  let run;
+  let proof;
   try {
-    run = await proveCommit({
+    proof = await proveCommit({
       base: values.base,
       sub,
       template: config.test,
@@ -355,7 +355,7 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   } catch (e) {
     throw new CliError(e instanceof Error ? e.message : String(e), EXIT.usage);
   }
-  const wanted = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(run.refs, project);
+  const wanted = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(proof.refs, project);
   if (!wanted.length) {
     throw new CliError(`No story to prove. Pass keys (tesna prove ${project}-12), or name the story in the branch or a commit.`, EXIT.usage);
   }
@@ -368,13 +368,13 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
       cases.push({ story, title: t.title, test_key: t.test_key });
     }
   }
-  const verdicts = judge(cases, run.before, run.after);
+  const verdicts = judge(cases, proof.before, proof.after);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = automated.length > 0 && automated.every((v) => v.verdict === "proven");
 
   const { token } = await settings();
-  const commit = prHeadSha() ?? run.head;
+  const commit = prHeadSha() ?? proof.head;
   let uploaded: number | undefined;
   if (token?.startsWith("tsn_") && reportable.length) {
     const env = values.env ?? config.env ?? "Web";
@@ -394,7 +394,7 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
     uploaded = body.matched ?? 0;
   }
 
-  const result = { commit, base: run.mergeBase, stories: wanted, ok, uploaded, verdicts };
+  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts };
   const proven = verdicts.filter((v) => v.verdict === "proven").length;
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (process.env.GITHUB_OUTPUT) {
@@ -402,7 +402,7 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   }
   if (json) console.log(JSON.stringify(result, null, 2));
   else {
-    console.log(`Proving ${wanted.join(", ")} on ${commit.slice(0, 7)} against ${run.mergeBase.slice(0, 7)}\n`);
+    console.log(`Proving ${wanted.join(", ")} on ${commit.slice(0, 7)} against ${proof.mergeBase.slice(0, 7)}\n`);
     for (const v of verdicts) console.log(`${v.verdict === "proven" ? "✓" : v.verdict === "not_automated" ? "·" : "✗"} ${v.story}  ${v.title}\n    ${LABEL[v.verdict]}`);
     console.log(`\n${proven} of ${verdicts.length} test cases proven.${uploaded === undefined ? " Results upload from CI (a tsn_ key)." : ` Uploaded ${uploaded} results for ${commit.slice(0, 7)}.`}`);
   }
