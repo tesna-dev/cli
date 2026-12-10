@@ -1,0 +1,85 @@
+import { type Kind, type Result, tally, type Verdict } from "./prove.ts";
+
+type Out = { isTTY?: boolean; write(text: string): unknown };
+
+const WORDS: Record<Kind, string> = {
+  proven: "proven",
+  guard: "guard: still passes",
+  proves_nothing: "proves nothing",
+  no_baseline: "didn't run before",
+  fails: "fails",
+  not_run: "didn't run",
+  not_automated: "not automated",
+};
+
+const ADVICE: Partial<Record<Kind, string>> = {
+  proves_nothing: "make it fail first, or have a person mark it as a guard",
+  fails: "fix the code, not the test case",
+  no_baseline: "the test file may crash on the base commit",
+  not_run: "put the test key in the test's name, or run with --verbose",
+  not_automated: "write the test, then run tesna link <TEST_KEY> <file>",
+};
+
+const STYLE: Record<Kind, [string, number]> = {
+  proven: ["✓", 32],
+  guard: ["✓", 32],
+  proves_nothing: ["✗", 33],
+  no_baseline: ["✗", 33],
+  fails: ["✗", 31],
+  not_run: ["✗", 33],
+  not_automated: ["·", 2],
+};
+
+export const useColor = (stream: Out, env = process.env) => Boolean(stream.isTTY) && !env.NO_COLOR && env.TERM !== "dumb";
+
+export function progress(stream: Out, live = true) {
+  const tty = Boolean(stream.isTTY) && live;
+  let text = "";
+  let since = 0;
+  let timer: NodeJS.Timeout | undefined;
+  const draw = () => stream.write(`\r\x1b[2K${text}${Date.now() - since >= 1000 ? ` ${Math.floor((Date.now() - since) / 1000)}s` : ""}`);
+  return {
+    set(next: string) {
+      text = next;
+      if (!tty) return stream.write(`${next}\n`);
+      since = Date.now();
+      draw();
+      timer ??= setInterval(draw, 1000).unref();
+    },
+    stop() {
+      if (timer) clearInterval(timer);
+      timer = undefined;
+      if (tty && text) stream.write("\r\x1b[2K");
+      text = "";
+    },
+  };
+}
+
+const clip = (s: string, width: number) => (s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s);
+
+export function renderReport(r: Result, { color, width }: { color: boolean; width: number }) {
+  const paint = (s: string, code: number) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
+  const t = tally(r.verdicts);
+  const wordW = Math.max(...r.verdicts.map((v) => WORDS[v.verdict].length));
+  const outcome = (v: Verdict) => (v.before && v.after ? `${v.before} → ${v.after}` : "");
+  const outW = Math.max(...r.verdicts.map((v) => outcome(v).length));
+  const titleW = Math.min(Math.max(12, width - 6 - wordW - (outW ? outW + 2 : 0)), Math.max(...r.verdicts.map((v) => v.title.length)));
+  const lines = [`tesna prove: ${r.stories.join(", ")} on ${r.commit.slice(0, 7)}${r.base ? `, base ${r.base.slice(0, 7)}` : ""}`];
+  for (const story of r.stories) {
+    const rows = r.verdicts.filter((v) => v.story === story);
+    if (!rows.length) continue;
+    lines.push("", paint(clip(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
+    for (const v of rows) {
+      const [glyph, code] = STYLE[v.verdict];
+      lines.push(`  ${paint(`${glyph} ${WORDS[v.verdict].padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}` : ""}`.trimEnd());
+      for (const line of (v.message ?? "").split("\n").filter(Boolean)) lines.push(paint(`      ${clip(line, width - 6)}`, 2));
+    }
+  }
+  if (r.flags?.length) {
+    lines.push("", paint("Changed tests worth a look", 1));
+    for (const f of r.flags) lines.push(`  ! ${f.file} (${f.kind})`, paint(`      ${clip(f.detail, width - 6)}`, 2));
+  }
+  lines.push("", `${t.proven} of ${t.total} agreed tests proven: failed before your change, pass with it.${t.guard && `\n${t.guard}.`}`);
+  if (t.problems.length) lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
+  return lines.join("\n");
+}

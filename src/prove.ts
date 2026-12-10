@@ -30,7 +30,20 @@ export function setYamlKey(text: string, key: string, value: string) {
 
 export type Outcome = "passed" | "failed" | "skipped";
 
-export function parseJUnit(xml: string) {
+const unescapeXml = (s: string) =>
+  s.replace(/&#x([0-9a-f]+);|&#(\d+);|&(quot|lt|gt|amp|apos);/gi, (_, hex, dec, name) =>
+    name ? ({ quot: '"', lt: "<", gt: ">", amp: "&", apos: "'" } as Record<string, string>)[name.toLowerCase()] : String.fromCodePoint(parseInt(hex ?? dec, hex ? 16 : 10)),
+  );
+
+function failureText(body: string) {
+  const m = body.match(/<(?:failure|error)\b((?:[^>"]|"[^"]*")*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/);
+  if (!m) return "";
+  const inner = (m[2] ?? "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+  const text = unescapeXml(m[1].match(/\smessage="([^"]*)"/)?.[1] ?? "").trim() || unescapeXml(inner).trim();
+  return text.replace(/\x1b\[[0-9;]*m/g, "").split("\n").slice(0, 12).join("\n");
+}
+
+export function parseJUnit(xml: string, failures?: Map<string, string>) {
   const results = new Map<string, Outcome>();
   const attr = (tag: string, name: string) =>
     tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1]?.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
@@ -39,26 +52,34 @@ export function parseJUnit(xml: string) {
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
     const outcome: Outcome = /<(failure|error)\b/.test(body) ? "failed" : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && outcome === "failed" ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key) continue;
       const prev = results.get(key);
       if (prev !== "failed") results.set(key, prev === "passed" && outcome !== "failed" ? "passed" : outcome);
+      if (message && !failures?.has(key)) failures?.set(key, message);
     }
   }
   return results;
 }
 
-export type Case = { story: string; title: string; test_key: string | null };
+export type Case = { story: string; story_title?: string; title: string; test_key: string | null; guard?: boolean };
+export type Kind = "proven" | "guard" | "proves_nothing" | "no_baseline" | "fails" | "not_run" | "not_automated";
 export type Verdict = Case & {
-  verdict: "proven" | "proves_nothing" | "no_baseline" | "fails" | "not_run" | "not_automated";
+  verdict: Kind;
   before?: Outcome | "missing";
   after?: Outcome | "missing";
+  message?: string;
 };
+export type Flag = { kind: string; file: string; detail: string };
+export type Result = { ok?: boolean; commit: string; base?: string; stories: string[]; uploaded?: number; verdicts: Verdict[]; flags?: Flag[] };
+
+export const isOk = (v: Verdict) => v.verdict === "proven" || v.verdict === "guard";
 
 export const mentions = (name: string, key: string) =>
   new RegExp(`(?:^|[^a-z0-9.-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9-])`, "i").test(name);
 
-function find(results: Map<string, Outcome>, c: Case) {
+export function find(results: Map<string, Outcome>, c: Case) {
   const exact = (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
   if (exact || !c.test_key) return exact;
   let found: Outcome | undefined;
@@ -77,13 +98,23 @@ export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<st
     const a = find(after, c) ?? "missing";
     if (a === "missing" || a === "skipped") return { ...c, verdict: "not_run", before: b, after: a };
     if (a === "failed") return { ...c, verdict: "fails", before: b, after: a };
-    const verdict = b === "failed" ? "proven" : b === "passed" ? "proves_nothing" : "no_baseline";
+    const verdict = b === "failed" ? "proven" : c.guard ? "guard" : b === "passed" ? "proves_nothing" : "no_baseline";
     return { ...c, verdict, before: b, after: a };
   });
 }
 
-export const LABEL: Record<Verdict["verdict"], string> = {
+export function withFailures(verdicts: Verdict[], failures: Map<string, string>): Verdict[] {
+  return verdicts.map((v) => {
+    if (v.verdict !== "fails") return v;
+    const key = v.test_key;
+    const message = (key && failures.get(key)) || failures.get(v.title.trim()) || [...failures].find(([name]) => key && mentions(name, key))?.[1];
+    return message ? { ...v, message } : v;
+  });
+}
+
+export const LABEL: Record<Kind, string> = {
   proven: "proven: fails without the change, passes with it",
+  guard: "guard: still passes",
   proves_nothing: "proves nothing: passes even without the change",
   no_baseline: "not proven: it couldn't run without the change, so nothing showed it failing there",
   fails: "fails on this commit",
@@ -102,7 +133,7 @@ export function testCommand(template: string, files: string[], junit: string, pl
   return template.replaceAll("{files}", files.map(quote).join(" ")).replaceAll("{junit}", quote(junit));
 }
 
-async function git(args: string[], cwd = process.cwd()) {
+export async function git(args: string[], cwd = process.cwd()) {
   return (await exec("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
 
@@ -171,15 +202,21 @@ async function checkout(commit: string, root: string, sub: string, overlay: { pa
   return dir;
 }
 
-async function runTests(dir: string, template: string, files: string[], quiet: boolean) {
-  const junit = join(dir, ".tesna-junit.xml");
+export async function runTests(
+  dir: string,
+  template: string,
+  files: string[],
+  quiet: boolean,
+  failures?: Map<string, string>,
+  junit = join(dir, ".tesna-junit.xml"),
+) {
   await shell(testCommand(template, files, junit), dir, quiet, {
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
   });
   try {
-    return parseJUnit(await readFile(junit, "utf8"));
+    return parseJUnit(await readFile(junit, "utf8"), failures);
   } catch {
     return new Map<string, Outcome>();
   }
@@ -192,6 +229,7 @@ export async function proveCommit(opts: {
   tests: RegExp;
   install?: string;
   quiet: boolean;
+  onPhase?: (label: string) => void;
 }) {
   const root = await git(["rev-parse", "--show-toplevel"]);
   if (await git(["status", "--porcelain"], root)) {
@@ -206,6 +244,10 @@ export async function proveCommit(opts: {
     .split("\n")
     .filter((f) => f.startsWith(prefix) && opts.tests.test(f.slice(prefix.length)));
   const files = changed.map((f) => f.slice(prefix.length));
+  const touched = (await git(["diff", "--name-only", "-M", mergeBase, head], root))
+    .split("\n")
+    .filter((f) => f.startsWith(prefix) && opts.tests.test(f.slice(prefix.length)));
+  const testDiff = touched.length ? await git(["diff", "-M", "-U0", mergeBase, head, "--", ...touched], root) : "";
   const log = await git(["log", "--format=%s%n%b", `${mergeBase}..${head}`], root);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
   const dirs: string[] = [];
@@ -214,9 +256,12 @@ export async function proveCommit(opts: {
     dirs.push(beforeDir);
     const afterDir = await checkout(head, root, opts.sub, [], opts.install);
     dirs.push(afterDir);
+    opts.onPhase?.("Without your change: running the tests (1 of 2)");
     const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true);
-    const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet);
-    return { root, head, mergeBase, changed, before, after, refs: `${branch}\n${log}` };
+    opts.onPhase?.("With your change: running the tests (2 of 2)");
+    const failures = new Map<string, string>();
+    const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
+    return { root, head, mergeBase, changed, before, after, failures, testDiff, refs: `${branch}\n${log}` };
   } finally {
     for (const d of dirs) await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
@@ -241,19 +286,42 @@ export function globToRegex(glob: string) {
 
 export const DEFAULT_TESTS = "**/*.test.* **/*.spec.* **/__tests__/** **/tests/** **/test/**";
 
-export function summaryMarkdown(r: { commit: string; stories: string[]; uploaded?: number; verdicts: Verdict[] }) {
-  const proven = r.verdicts.filter((v) => v.verdict === "proven").length;
-  const icon = (v: Verdict) => (v.verdict === "proven" ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
+const COUNT: Record<Exclude<Kind, "proven">, [string, string]> = {
+  guard: ["guard still passes", "guards still pass"],
+  proves_nothing: ["proves nothing", "prove nothing"],
+  fails: ["fails", "fail"],
+  no_baseline: ["test didn't run before", "tests didn't run before"],
+  not_run: ["test didn't run", "tests didn't run"],
+  not_automated: ["not automated", "not automated"],
+};
+
+const PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_automated"] as const;
+
+export function tally(verdicts: Verdict[]) {
+  const n = (k: Kind) => verdicts.filter((v) => v.verdict === k).length;
+  const text = (k: Exclude<Kind, "proven">) => `${n(k)} ${COUNT[k][n(k) === 1 ? 0 : 1]}`;
+  return {
+    proven: n("proven"),
+    total: verdicts.length - n("guard"),
+    guard: n("guard") ? text("guard") : "",
+    problems: PROBLEMS.filter(n).map((kind) => ({ kind, count: n(kind), text: text(kind) })),
+  };
+}
+
+export function summaryMarkdown(r: Result) {
+  const t = tally(r.verdicts);
+  const icon = (v: Verdict) => (isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
   const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
   return [
-    `### Tesna prove · ${proven} of ${r.verdicts.length} test cases proven`,
+    `### Tesna prove · ${t.proven} of ${t.total} test cases proven${t.guard && ` · ${t.guard}`}`,
     "",
     `Stories ${r.stories.join(", ")} on commit \`${r.commit.slice(0, 7)}\`. Each test must fail without the change and pass with it.`,
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${v.story} | ${cell(v.title)} | ${LABEL[v.verdict]} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]} |`),
     "",
+    ...(r.flags?.length ? ["#### Changed tests worth a look", "", ...r.flags.map((f) => `- \`${f.file}\` (${cell(f.kind)}): ${cell(f.detail)}`), ""] : []),
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     "",
   ].join("\n");

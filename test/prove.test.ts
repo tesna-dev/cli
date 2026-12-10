@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detectRunner, frameworkOf, globToRegex, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
+import { detectRunner, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -134,4 +134,55 @@ test("picks the runner from the test script first, then from what is installed",
 test("says when Jest needs jest-junit for its report", () => {
   assert.equal(detectRunner({ devDependencies: { jest: "29" } })?.needs, "jest-junit");
   assert.equal(detectRunner({ devDependencies: { jest: "29", "jest-junit": "16" } })?.needs, undefined);
+});
+
+test("keeps the first lines of each failure message, decoded and without colour codes", () => {
+  const xml = `<testsuite>
+    <testcase name="a.one" classname="s"><failure message="expected 1 &gt; 2&#10;at x:1" type="AssertionError"/></testcase>
+    <testcase name="a.two"><failure type="Error"><![CDATA[\u001b[31mboom\u001b[0m\n${Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n")}]]></failure></testcase>
+    <testcase name="a.three"><error message="crashed"/></testcase>
+    <testcase name="a.four"/>
+  </testsuite>`;
+  const failures = new Map<string, string>();
+  const results = parseJUnit(xml, failures);
+  assert.equal(failures.get("a.one"), "expected 1 > 2\nat x:1");
+  assert.equal(failures.get("s.a.one"), "expected 1 > 2\nat x:1");
+  assert.equal(failures.get("a.three"), "crashed");
+  assert.equal(failures.has("a.four"), false);
+  const long = failures.get("a.two")!.split("\n");
+  assert.equal(long.length, 12);
+  assert.equal(long[0], "boom");
+  assert.deepEqual([...parseJUnit(xml)], [...results]);
+});
+
+test("a failing test case carries the message of the test that failed", () => {
+  const cases = [
+    { story: "TES-2", title: "Refund", test_key: "tes-2.refund" },
+    { story: "TES-2", title: "Pay", test_key: "tes-2.pay" },
+  ];
+  const after = new Map<string, Outcome>([["gift > tes-2.refund full", "failed"], ["tes-2.pay", "failed"]]);
+  const failures = new Map([["gift > tes-2.refund full", "wrong total"]]);
+  const verdicts = withFailures(judge(cases, new Map(), after), failures);
+  assert.equal(verdicts[0].message, "wrong total");
+  assert.equal(verdicts[1].message, undefined);
+});
+
+test("a guard is OK and counted apart from the proven test cases", () => {
+  const v = (verdict: Verdict["verdict"]): Verdict => ({ story: "A-1", title: verdict, test_key: "k", verdict });
+  assert.equal(isOk(v("guard")), true);
+  assert.equal(isOk(v("proves_nothing")), false);
+  const t = tally([v("proven"), v("proven"), v("guard"), v("fails"), v("fails")]);
+  assert.deepEqual([t.proven, t.total, t.guard], [2, 4, "1 guard still passes"]);
+  assert.deepEqual(t.problems.map((p) => p.text), ["2 fail"]);
+  const md = summaryMarkdown({ commit: "abc1234def", stories: ["A-1"], verdicts: [v("proven"), v("guard")] });
+  assert.match(md, /1 of 1 test cases proven · 1 guard still passes/);
+  assert.match(md, /\| ✅ \| A-1 \| guard \| guard: still passes/);
+});
+
+test("changed-test flags get their own section, and only when there are some", () => {
+  const base = { commit: "abc1234def", stories: ["A-1"], verdicts: [] };
+  assert.doesNotMatch(summaryMarkdown({ ...base, flags: [] }), /worth a look/);
+  assert.doesNotMatch(summaryMarkdown(base), /worth a look/);
+  const md = summaryMarkdown({ ...base, flags: [{ kind: "assertion removed", file: "e2e/pay.spec.ts", detail: "2 expect() calls were deleted" }] });
+  assert.match(md, /#### Changed tests worth a look\n\n- `e2e\/pay\.spec\.ts` \(assertion removed\): 2 expect\(\) calls were deleted/);
 });
