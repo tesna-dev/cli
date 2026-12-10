@@ -183,7 +183,7 @@ export function withAgentsSection(existing: string) {
 export const STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
 
 export function withStopHook(existing: string) {
-  const unusable = () => new CliError(".claude/settings.json isn't a JSON object, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
+  const unusable = () => new CliError(".claude/settings.json doesn't have the shape Claude Code expects, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
   let settings: { hooks?: { Stop?: { hooks?: { type?: string; command?: string; timeout?: number }[] }[] } } = {};
   if (existing.trim()) {
     try {
@@ -193,8 +193,10 @@ export function withStopHook(existing: string) {
     }
     if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw unusable();
   }
-  const stop = ((settings.hooks ??= {}).Stop ??= []);
-  if (stop.some((group) => group.hooks?.some((h) => h.command === STOP_HOOK))) return null;
+  const hooks = (settings.hooks ??= {});
+  if (typeof hooks !== "object" || Array.isArray(hooks) || (hooks.Stop !== undefined && !Array.isArray(hooks.Stop))) throw unusable();
+  const stop = (hooks.Stop ??= []);
+  if (stop.some((group) => Array.isArray(group?.hooks) && group.hooks.some((h) => h?.command === STOP_HOOK))) return null;
   stop.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
@@ -568,10 +570,13 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
 
   const flags = tamperFlags(proof.testDiff, cases.map((c) => c.test_key));
   const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
-  const proven = verdicts.filter((v) => v.verdict === "proven").length;
+  const count = (kind: string) => verdicts.filter((v) => v.verdict === kind).length;
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, `proven=${proven}\ntotal=${verdicts.length}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`);
+    await appendFile(
+      process.env.GITHUB_OUTPUT,
+      `proven=${count("proven")}\ntotal=${verdicts.length - count("guard")}\nguards=${count("guard")}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`,
+    );
   }
   live.stop();
   if (json) console.log(JSON.stringify(result, null, 2));
@@ -580,6 +585,6 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
     if (uploaded !== undefined) console.log(`\nUploaded ${uploaded} results for ${commit.slice(0, 7)}.`);
     else if (token?.startsWith("tsp_")) console.log("\nResults are recorded when this runs in CI with a CI key (tsn_).");
   }
-  await publish(result);
+  await publish(result, process.env, sub);
   return ok ? EXIT.ok : EXIT.failed;
 }

@@ -278,10 +278,13 @@ test("prove --json keeps its shape and adds story titles", async () => {
 test("in CI, a test that proves nothing is uploaded as skipped, so it never counts as proof", async () => {
   await provedRepo(async (_dir, uploads) => {
     process.env.TESNA_TOKEN = "tsn_test";
+    process.env.GITHUB_OUTPUT = join(_dir, "outputs.txt");
     try {
       await stderrOf(() => capture(() => run(["prove", "--json"])));
+      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n$/);
     } finally {
       process.env.TESNA_TOKEN = "tsp_test";
+      delete process.env.GITHUB_OUTPUT;
     }
     assert.deepEqual(
       uploads[0].results.map((r) => [r.key, r.status]),

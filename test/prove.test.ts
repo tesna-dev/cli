@@ -186,3 +186,43 @@ test("changed-test flags get their own section, and only when there are some", (
   const md = summaryMarkdown({ ...base, flags: [{ kind: "assertion removed", file: "e2e/pay.spec.ts", detail: "2 expect() calls were deleted" }] });
   assert.match(md, /#### Changed tests worth a look\n\n- `e2e\/pay\.spec\.ts`: 2 expect\(\) calls were deleted/);
 });
+
+test("a > inside a test name does not hide that test or the next one", () => {
+  const xml = `<testsuite name="s">
+    <testcase name="tes-1.a maps a -> b" time="1" classname="test"/>
+    <testcase name="tes-1.b total > 0" classname="test"><failure type="x" message="total > 0 expected">boom</failure></testcase>
+    <testcase name='tes-1.c single "quoted" > name'/>
+  </testsuite>`;
+  const failures = new Map<string, string>();
+  const r = parseJUnit(xml, failures);
+  assert.equal(r.get("tes-1.a maps a -> b"), "passed");
+  assert.equal(r.get("tes-1.b total > 0"), "failed");
+  assert.equal(failures.get("tes-1.b total > 0"), "total > 0 expected");
+  assert.equal(r.size, 5);
+});
+
+test("a test named exactly the key does not hide a failing test that also carries it", () => {
+  const cases = [{ story: "TES-1", title: "Pay", test_key: "tes-1.pay" }];
+  const after = new Map<string, Outcome>([
+    ["tes-1.pay", "passed"],
+    ["tes-1.pay with an expired card", "failed"],
+  ]);
+  assert.equal(judge(cases, new Map([["tes-1.pay", "failed"]]), after)[0].verdict, "fails");
+});
+
+test("a key followed by more key characters is another key, and a hand-set key matches by exact name only", () => {
+  assert.equal(mentions("tes-1.pay.declined shows an error", "tes-1.pay"), false);
+  assert.equal(mentions("tes-1.pay_later waits", "tes-1.pay"), false);
+  assert.equal(mentions("(tes-1.pay): pays", "tes-1.pay"), true);
+  const cases = [{ story: "TES-1", title: "Sign in", test_key: "login" }];
+  const verdict = (results: [string, Outcome][]) => judge(cases, new Map([["login", "failed"]]), new Map(results))[0].verdict;
+  assert.equal(verdict([["login", "passed"], ["admin login is rejected", "failed"]]), "proven");
+  assert.equal(verdict([["login page renders", "passed"]]), "not_run");
+});
+
+test("the runner named first in the test script wins, and a unit runner wins when the script names none", () => {
+  const both = { vitest: "3", "@playwright/test": "1" };
+  assert.equal(detectRunner({ scripts: { test: "vitest run && playwright test" }, devDependencies: both })?.name, "Vitest");
+  assert.equal(detectRunner({ scripts: { test: "playwright test && vitest run" }, devDependencies: both })?.name, "Playwright");
+  assert.equal(detectRunner({ scripts: { test: "turbo run test" }, devDependencies: both })?.name, "Vitest");
+});

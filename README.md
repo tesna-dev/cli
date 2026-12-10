@@ -39,18 +39,26 @@ In CI, set `TESNA_TOKEN` instead.
 ## Prove
 
 `tesna prove` checks out the base branch and your commit in two temporary worktrees, copies the test files your
-branch added or changed into the base, and runs them in both. Each linked test case gets a verdict:
+branch added or changed into the base, and runs them in both. Each test case of the story gets a verdict:
 
 - **proven**: fails without your change, passes with it
 - **proves nothing**: passes even without your change
 - **fails**: fails on your commit
-- **didn't run** / **not automated yet**
-- **guard**: a test case marked as protecting existing behaviour; it passes before and after, and counts as OK
+- **didn't run**: no test with its key ran
+- **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
+  after, and counts as OK
 
-A test counts for a test case when the test key is in the test's name, on its own or inside a `describe` block:
-`test("tes-12.shows-the-balance shows the balance", ...)`. `tesna story TES-12` lists the keys. When several tests
-carry one key, a failing one decides. Without story keys on the command line, `prove` takes them from the branch
-name and the commit messages since the base. It exits `0` only when every automated test case is proven (or a guard).
+Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
+may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
+`tesna story TES-12` lists the keys. Every test that carries the key counts, and a failing one decides. A key you
+typed by hand in Tesna that does not look like `tes-12.some-words` matches only a test named exactly that. Without
+story keys on the command line, `prove` takes them from the branch name and the commit messages since the base. It
+exits `0` only when every test case is proven or is a guard that still passes; a test case with no test counts as
+not proven.
+
+Known limits: `prove` runs the test files your branch changed, so a test case whose test lives in a file the branch
+did not touch (a story split over several pull requests, for example) is reported as "didn't run". Test runners read
+file arguments as patterns, so a test file under a folder such as `app/[id]/` may not be picked up.
 
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
@@ -97,8 +105,9 @@ jobs:
 
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
-to the job summary. The step fails unless every automated test case is proven. Other inputs: `working-directory`
-(where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total`, `uploaded`, `commit`.
+to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
+`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
+have to be proven), `guards`, `uploaded`, `commit`.
 
 On a pull request the action also:
 
@@ -117,14 +126,14 @@ When every test case of a story is proven on a commit, Tesna moves the story to 
 commit is merged into your default branch.
 
 In a monorepo, put `tesna.yaml` in the package; `prove` runs the test command there and matches test files
-relative to it.
+relative to it. Each package gets its own status (`Tesna prove (packages/web)`) and its own comment.
 
 ## Check
 
 `tesna check [KEY...]` is the quick version of `prove`, meant to run while you or your agent work. It runs the test
 command from `tesna.yaml` once, in your working tree, on the test files changed since the base branch (committed,
-staged, unstaged and untracked ones, filtered by `tests:`), and writes the JUnit report to a temporary folder outside
-the repo. Without keys it uses the stories named in the branch and commits, like `prove`. Each test case is
+staged, unstaged and untracked ones, filtered by `tests:`) and on any test file that already carries one of the
+story's test keys, and writes the JUnit report to a temporary folder outside the repo. Without keys it uses the stories named in the branch and commits, like `prove`. Each test case is
 **passing**, **failing** or **no test yet**; the text output lists only the last two, then a summary and the next
 command. `--json` lists every case. It exits `0` only when every test case has a passing test, `1` otherwise, and
 `3` when Tesna is unreachable. A guard test case is checked like any other. It does not need a clean tree and it
@@ -165,9 +174,14 @@ when:
 
 - `stop_hook_active` is `true` in its input, which means Claude Code is already continuing because of a stop hook,
   so it never blocks twice in a row
-- there is no `tesna.yaml` (looked up to the git root), no story in the branch or commits, or nothing has changed
-  since the base branch; these exit immediately without calling Tesna
+- its input is not a Stop event it knows (no `stop_hook_active: false`), so an agent with another hook format is
+  never held
+- there is no `tesna.yaml` (looked up to the git root; from the root of a monorepo it uses the packages that have
+  one), no story in the branch or commits, or nothing has changed since the base branch; these exit without calling
+  Tesna
 - Tesna is unreachable, you are not signed in, or anything else goes wrong
+
+A story key in a commit message that is not a story in Tesna is ignored.
 
 Which agents read it, as far as the official documentation says: Claude Code reads hooks from
 `.claude/settings.json` and a `Stop` hook that returns `decision: "block"` keeps it working

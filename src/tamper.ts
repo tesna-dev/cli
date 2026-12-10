@@ -6,10 +6,10 @@ export type Flag = {
   detail: string;
 };
 
-const ASSERT = /\bexpect\s*\(|\bassert\w*|\bshould\b|\brequire\.\w+\(|\bt\.(Error|Fatal)f?\(/;
+const ASSERT = /\bexpect\s*\(|\bassert\w*\s*[.(:]|^\s*assert\s|\.should\b|\brequire\.\w+\(|\bt\.(Error|Fatal)f?\(/;
 const SKIP =
-  /\b(it|test|describe|context|suite)\.(skip|todo|fixme)\b|\bx(it|describe|test)\s*\(|@pytest\.mark\.(skip|xfail)|@(unittest\.)?skip\b|\bt\.Skip(f|Now)?\(|@Disabled\b|@Ignore\b/;
-const ONLY = /\b(it|test|describe|context|suite)\.only\b|\bf(it|describe)\s*\(/;
+  /\b(it|test|describe|context|suite)\.(skip|skipIf|runIf|todo|fixme)\b|(?<![.\w])x(it|describe|test)\s*\(|@pytest\.mark\.(skip|xfail)|@(unittest\.)?skip\b|\bt\.Skip(f|Now)?\(|@Disabled\b|@Ignore\b/;
+const ONLY = /\b(it|test|describe|context|suite)\.only\b|(?<![.\w])f(it|describe)\s*\(/;
 const MARKERS = [
   ["skip_added", SKIP, "skips a test"],
   ["only_added", ONLY, "runs only this test, so the others are skipped"],

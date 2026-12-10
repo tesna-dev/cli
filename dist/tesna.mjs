@@ -3,7 +3,7 @@
 // src/cli.ts
 import { appendFile, chmod, mkdir as mkdir2, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname as dirname2, join as join3, relative, resolve, sep } from "node:path";
+import { dirname as dirname3, join as join3, relative, resolve, sep } from "node:path";
 import { existsSync as existsSync2 } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
@@ -51,7 +51,7 @@ var package_default = {
 // src/check.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join2 } from "node:path";
+import { dirname as dirname2, join as join2 } from "node:path";
 
 // src/prove.ts
 import { execFile, spawn } from "node:child_process";
@@ -96,8 +96,8 @@ function failureText(body) {
 }
 function parseJUnit(xml, failures) {
   const results = new Map;
-  const attr = (tag, name) => tag.match(new RegExp(`\\s${name}="([^"]*)"`))?.[1]?.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
-  for (const m of xml.matchAll(/<testcase\b([^>]*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
+  const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
+  for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
@@ -116,21 +116,22 @@ function parseJUnit(xml, failures) {
   return results;
 }
 var isOk = (v) => v.verdict === "proven" || v.verdict === "guard";
-var mentions = (name, key) => new RegExp(`(?:^|[^a-z0-9.-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9-])`, "i").test(name);
+var GENERATED_KEY = /^[a-z][a-z0-9]{1,4}-\d+\.[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var keysIn = (name) => name.toLowerCase().split(/[^a-z0-9._-]+/).map((token) => token.replace(/\.+$/, "")).filter((token) => GENERATED_KEY.test(token));
+var mentions = (name, key) => keysIn(name).includes(key.toLowerCase());
 function find(results, c) {
-  const exact = (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
-  if (exact || !c.test_key)
-    return exact;
+  const key = c.test_key?.toLowerCase();
+  const generated = key !== undefined && GENERATED_KEY.test(key);
   let found;
-  for (const [name, outcome] of results) {
-    if (!mentions(name, c.test_key))
+  for (const [name, outcome] of key ? results : []) {
+    if (generated ? !keysIn(name).includes(key) : name !== c.test_key)
       continue;
     if (outcome === "failed")
       return outcome;
     if (found !== "passed")
       found = outcome;
   }
-  return found;
+  return found ?? results.get(c.title.trim());
 }
 function judge(cases, before, after) {
   return cases.map((c) => {
@@ -174,7 +175,7 @@ function testCommand(template, files, junit, platform = process.platform) {
   return template.replaceAll("{files}", files.map(quote).join(" ")).replaceAll("{junit}", quote(junit));
 }
 async function git(args, cwd = process.cwd()) {
-  return (await exec("git", args, { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
+  return (await exec("git", ["-c", "core.quotePath=false", ...args], { cwd, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
 }
 async function baseRef(explicit, env = process.env) {
   if (explicit)
@@ -198,7 +199,7 @@ function shell(command, cwd, quiet, env = {}) {
       cwd,
       shell: true,
       stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"],
-      env: { ...process.env, ...env }
+      env: { ...process.env, ...env, TESNA_TOKEN: undefined, TESNA_GITHUB_TOKEN: undefined }
     });
     child.on("close", (code) => resolve(code ?? 1));
   });
@@ -216,25 +217,28 @@ function prHeadSha(env = process.env, read = (p) => readFileSync(p, "utf8")) {
 async function checkout(commit, root, sub, overlay, install) {
   const dir = await mkdtemp(join(tmpdir(), "tesna-prove-"));
   await git(["worktree", "add", "--detach", "--force", dir, commit], root);
-  for (const file of overlay) {
-    const target = join(dir, file.path);
-    await mkdir(dirname(target), { recursive: true });
-    const { stdout } = await exec("git", ["show", `${file.from}:${file.path}`], { cwd: root, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
-    await writeFile(target, stdout);
-  }
-  if (install) {
-    const code = await shell(install, join(dir, sub), true);
-    if (code !== 0) {
-      await git(["worktree", "remove", "--force", dir], root).catch(() => rm(dir, { recursive: true, force: true }));
-      throw new Error(`\`${install}\` failed with exit code ${code} in a clean checkout of ${commit.slice(0, 7)}.`);
+  try {
+    for (const file of overlay) {
+      const target = join(dir, file.path);
+      await mkdir(dirname(target), { recursive: true });
+      const { stdout } = await exec("git", ["show", `${file.from}:${file.path}`], { cwd: root, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
+      await writeFile(target, stdout);
     }
-  } else {
-    for (const d of new Set(["", sub])) {
-      const from = join(root, d, "node_modules");
-      const to = join(dir, d, "node_modules");
-      if (existsSync(from) && !existsSync(to))
-        await symlink(from, to, "dir");
+    if (install) {
+      const code = await shell(install, join(dir, sub), true);
+      if (code !== 0)
+        throw new Error(`\`${install}\` failed with exit code ${code} in a clean checkout of ${commit.slice(0, 7)}.`);
+    } else {
+      for (const d of new Set(["", sub])) {
+        const from = join(root, d, "node_modules");
+        const to = join(dir, d, "node_modules");
+        if (existsSync(from) && !existsSync(to))
+          await symlink(from, to, "dir");
+      }
     }
+  } catch (e) {
+    await git(["worktree", "remove", "--force", dir], root).catch(() => rm(dir, { recursive: true, force: true }));
+    throw e;
   }
   return dir;
 }
@@ -268,7 +272,7 @@ async function proveCommit(opts) {
 `).filter((f) => f.startsWith(prefix) && opts.tests.test(f.slice(prefix.length)));
   const testDiff = touched.length ? await git(["diff", "-M", "-U0", mergeBase, head, "--", ...touched], root) : "";
   const log = await git(["log", "--format=%s%n%b", `${mergeBase}..${head}`], root);
-  const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
+  const branch = process.env.GITHUB_HEAD_REF || await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
   const dirs = [];
   try {
     const beforeDir = await checkout(mergeBase, root, opts.sub, changed.map((path) => ({ path, from: head })), opts.install);
@@ -346,11 +350,11 @@ function summaryMarkdown(r) {
 `);
 }
 var RUNNERS = [
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
-  { word: "cypress", name: "Cypress" },
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}" },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" }
@@ -359,7 +363,8 @@ var frameworkOf = (command) => RUNNERS.find((r) => command.includes(r.word))?.na
 function detectRunner(pkg) {
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const script = pkg?.scripts?.test ?? "";
-  const runner = RUNNERS.find((r) => r.test && script.includes(r.word)) ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
+  const named = RUNNERS.filter((r) => r.test && script.includes(r.word)).sort((a, b) => script.indexOf(a.word) - script.indexOf(b.word));
+  const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
   if (!runner?.test)
     return;
   return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined };
@@ -370,6 +375,7 @@ var TEST_EXAMPLES = RUNNERS.filter((r) => r.word === "vitest" || r.word === "nod
 // src/check.ts
 var LABEL2 = { passing: "has a passing test", failing: "failing", missing: "no test yet" };
 var CLI = "npx @tesna-dev/cli";
+var NO_REPORT = "The test command wrote no JUnit report, so no test could be read. Run it yourself to see why.";
 async function evaluate(keys, opts) {
   const { config, sub } = await findConfig();
   const project = opts.project ?? config.project;
@@ -381,27 +387,34 @@ async function evaluate(keys, opts) {
   const mergeBase = await git(["merge-base", await baseRef(opts.base), "HEAD"], root);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
   const log = await git(["log", "--format=%s%n%b", `${mergeBase}..HEAD`], root);
-  const stories = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(`${branch}
+  const named = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(`${branch}
 ${log}`, project);
   const tracked = await git(["diff", "--name-only", "--diff-filter=AMR", mergeBase], root);
   const untracked = await git(["ls-files", "--others", "--exclude-standard"], root);
   const changed = [...new Set(`${tracked}
 ${untracked}`.split(`
 `).filter(Boolean))];
-  if (!stories.length || opts.hook && !changed.length)
+  if (!named.length || opts.hook && !changed.length)
     return { stories: [], rows: [] };
+  const stories = [];
   const cases = [];
-  for (const story of stories) {
+  for (const story of named) {
     const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
+    if (res.status === 404 && !keys.length)
+      continue;
     const body = await res.json().catch(() => ({}));
     if (!res.ok)
       throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+    stories.push(story);
     for (const t of body.test_cases ?? [])
       cases.push({ story, title: t.title, test_key: t.test_key });
   }
+  const testKeys = cases.flatMap((c) => c.test_key ? ["-e", c.test_key] : []);
+  const keyed = testKeys.length ? (await git(["grep", "-l", "-I", "-i", "-F", "--untracked", ...testKeys], root).catch(() => "")).split(`
+`).filter(Boolean) : [];
   const prefix = sub ? `${sub}/` : "";
   const tests = globToRegex(config.tests ?? DEFAULT_TESTS);
-  const files = changed.filter((f) => f.startsWith(prefix) && tests.test(f.slice(prefix.length))).map((f) => f.slice(prefix.length));
+  const files = [...new Set([...changed, ...keyed])].filter((f) => f.startsWith(prefix) && tests.test(f.slice(prefix.length))).map((f) => f.slice(prefix.length));
   let results = new Map;
   if (files.length && cases.length) {
     const dir = await mkdtemp2(join2(tmpdir2(), "tesna-check-"));
@@ -415,28 +428,50 @@ ${untracked}`.split(`
     const outcome = find(results, c);
     return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" ? "failing" : "missing" };
   });
-  return { stories, rows, note: files.length && !results.size ? "The test command wrote no JUnit report. Run it yourself to see why." : undefined };
+  return { stories, rows, note: files.length && cases.length && !results.size ? NO_REPORT : undefined };
 }
 var describe = (r) => `${r.story}  ${r.title}${r.test_key ? ` (${r.test_key})` : ""}`;
+async function packageDirs() {
+  if ((await findConfig()).config.project)
+    return [process.cwd()];
+  const root = await git(["rev-parse", "--show-toplevel"]);
+  const found = await git(["ls-files", "--cached", "--others", "--exclude-standard", "--", "tesna.yaml", "**/tesna.yaml"], root);
+  return found.split(`
+`).filter(Boolean).map((f) => join2(root, dirname2(f)));
+}
 async function hook(keys, opts) {
   try {
-    let input = {};
+    let input = null;
     try {
       input = JSON.parse(opts.input);
     } catch {}
-    if (input.stop_hook_active === true)
+    if (!input || typeof input !== "object" || input.stop_hook_active !== false)
       return EXIT.ok;
     if (typeof input.cwd === "string")
       process.chdir(input.cwd);
-    const { stories, rows } = await evaluate(keys, { ...opts, hook: true });
+    const stories = [];
+    const rows = [];
+    const notes = new Set;
+    for (const dir of await packageDirs()) {
+      process.chdir(dir);
+      const part = await evaluate(keys, { ...opts, hook: true }).catch(() => null);
+      if (!part)
+        continue;
+      stories.push(...part.stories);
+      rows.push(...part.rows);
+      if (part.note)
+        notes.add(part.note);
+    }
     const open = rows.filter((r) => r.status !== "passing");
     if (open.length) {
+      const list = [...new Set(stories)];
       const reason = [
-        `Tesna: before you call ${stories.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
+        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
         ...open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`),
+        ...notes,
         "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
         "Otherwise write or fix the code and the tests (put each test key in its test's name). Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead.",
-        `Then run \`${CLI} check ${stories.join(" ")}\` until it passes.`
+        `Then run \`${CLI} check ${list.join(" ")}\` until it passes.`
       ].join(`
 `);
       console.log(JSON.stringify({ decision: "block", reason }));
@@ -447,7 +482,9 @@ async function hook(keys, opts) {
 async function check(keys, opts) {
   if (opts.hook)
     return hook(keys, opts);
-  const { stories, rows, note } = await evaluate(keys, opts);
+  const { stories, rows, note } = await evaluate(keys, opts).catch((e) => {
+    throw e instanceof CliError ? e : new CliError(e instanceof Error ? e.message.trim() : String(e), EXIT.usage);
+  });
   const open = rows.filter((r) => r.status !== "passing");
   const ok = !open.length;
   if (opts.json) {
@@ -476,20 +513,20 @@ ${rows.length - open.length} of ${rows.length} test cases have a passing test. F
 
 // src/github.ts
 import { readFileSync as readFileSync2 } from "node:fs";
-var MARKER = "<!-- tesna-prove -->";
+var marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 function statusDescription(r) {
   const t = tally(r.verdicts);
   const text = `${t.proven} of ${t.total} agreed tests proven${t.total && t.proven === t.total ? ": failed before, pass after" : ""}${[...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
-var commentBody = (r) => `${MARKER}
+var commentBody = (r, sub = "") => `${marker(sub)}
 ${summaryMarkdown(r)}
 <sub>Checked by [Tesna](https://tesna.dev).</sub>
 `;
 async function api(env, method, path, body) {
   const res = await fetch(`${(env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "")}${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" },
+    headers: { authorization: `Bearer ${env.TESNA_GITHUB_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(15000)
   });
@@ -517,16 +554,16 @@ function pullRequestNumber(env) {
     return;
   }
 }
-async function publish(r, env = process.env) {
+async function publish(r, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
   const number = pullRequestNumber(env);
-  if (!env.GITHUB_TOKEN || !repo || !number)
+  if (!env.TESNA_GITHUB_TOKEN || !repo || !number)
     return;
   if (env.TESNA_STATUS !== "false") {
     const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
     await attempt("set the commit status", "statuses", () => api(env, "POST", `/repos/${repo}/statuses/${r.commit}`, {
       state: r.ok ? "success" : "failure",
-      context: "Tesna prove",
+      context: sub ? `Tesna prove (${sub})` : "Tesna prove",
       description: statusDescription(r),
       ...run && { target_url: run }
     }));
@@ -536,11 +573,11 @@ async function publish(r, env = process.env) {
       const base = `/repos/${repo}/issues`;
       for (let page = 1;; page++) {
         const comments = await api(env, "GET", `${base}/${number}/comments?per_page=100&page=${page}`);
-        const mine = comments.find((c) => c.body?.includes(MARKER));
+        const mine = comments.find((c) => c.body?.includes(marker(sub)));
         if (mine)
-          return api(env, "PATCH", `${base}/comments/${mine.id}`, { body: commentBody(r) });
+          return api(env, "PATCH", `${base}/comments/${mine.id}`, { body: commentBody(r, sub) });
         if (comments.length < 100)
-          return api(env, "POST", `${base}/${number}/comments`, { body: commentBody(r) });
+          return api(env, "POST", `${base}/${number}/comments`, { body: commentBody(r, sub) });
       }
     });
   }
@@ -635,9 +672,9 @@ ${t.guard}.`}`);
 }
 
 // src/tamper.ts
-var ASSERT = /\bexpect\s*\(|\bassert\w*|\bshould\b|\brequire\.\w+\(|\bt\.(Error|Fatal)f?\(/;
-var SKIP = /\b(it|test|describe|context|suite)\.(skip|todo|fixme)\b|\bx(it|describe|test)\s*\(|@pytest\.mark\.(skip|xfail)|@(unittest\.)?skip\b|\bt\.Skip(f|Now)?\(|@Disabled\b|@Ignore\b/;
-var ONLY = /\b(it|test|describe|context|suite)\.only\b|\bf(it|describe)\s*\(/;
+var ASSERT = /\bexpect\s*\(|\bassert\w*\s*[.(:]|^\s*assert\s|\.should\b|\brequire\.\w+\(|\bt\.(Error|Fatal)f?\(/;
+var SKIP = /\b(it|test|describe|context|suite)\.(skip|skipIf|runIf|todo|fixme)\b|(?<![.\w])x(it|describe|test)\s*\(|@pytest\.mark\.(skip|xfail)|@(unittest\.)?skip\b|\bt\.Skip(f|Now)?\(|@Disabled\b|@Ignore\b/;
+var ONLY = /\b(it|test|describe|context|suite)\.only\b|(?<![.\w])f(it|describe)\s*\(/;
 var MARKERS = [
   ["skip_added", SKIP, "skips a test"],
   ["only_added", ONLY, "runs only this test, so the others are skipped"]
@@ -767,7 +804,7 @@ async function readConfig() {
   }
 }
 async function saveConfig(config) {
-  await mkdir2(dirname2(configPath()), { recursive: true });
+  await mkdir2(dirname3(configPath()), { recursive: true });
   await writeFile2(configPath(), `${JSON.stringify(config, null, 2)}
 `, { mode: 384 });
   await chmod(configPath(), 384);
@@ -850,7 +887,7 @@ ${AGENTS_SECTION}` : AGENTS_SECTION;
 }
 var STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
 function withStopHook(existing) {
-  const unusable = () => new CliError(".claude/settings.json isn't a JSON object, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
+  const unusable = () => new CliError(".claude/settings.json doesn't have the shape Claude Code expects, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
   let settings2 = {};
   if (existing.trim()) {
     try {
@@ -861,8 +898,11 @@ function withStopHook(existing) {
     if (!settings2 || typeof settings2 !== "object" || Array.isArray(settings2))
       throw unusable();
   }
-  const stop = (settings2.hooks ??= {}).Stop ??= [];
-  if (stop.some((group) => group.hooks?.some((h) => h.command === STOP_HOOK)))
+  const hooks = settings2.hooks ??= {};
+  if (typeof hooks !== "object" || Array.isArray(hooks) || hooks.Stop !== undefined && !Array.isArray(hooks.Stop))
+    throw unusable();
+  const stop = hooks.Stop ??= [];
+  if (stop.some((group) => Array.isArray(group?.hooks) && group.hooks.some((h) => h?.command === STOP_HOOK)))
     return null;
   stop.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
   return `${JSON.stringify(settings2, null, 2)}
@@ -992,7 +1032,7 @@ test: ${runner.test}
     const path = join3(gitRoot() ?? process.cwd(), ".claude", "settings.json");
     const next = withStopHook(await readText(path) ?? "");
     if (next) {
-      await mkdir2(dirname2(path), { recursive: true });
+      await mkdir2(dirname3(path), { recursive: true });
       await writeFile2(path, next);
     }
     hookFile = { file: relative(process.cwd(), path).split(sep).join("/"), added: next !== null };
@@ -1030,11 +1070,11 @@ function gitRoot() {
 }
 async function findConfig() {
   const root = gitRoot();
-  for (let dir = process.cwd();; dir = dirname2(dir)) {
+  for (let dir = process.cwd();; dir = dirname3(dir)) {
     const text = await readText(join3(dir, "tesna.yaml"));
     if (text !== null)
       return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
-    if (dir === root || dirname2(dir) === dir)
+    if (dir === root || dirname3(dir) === dir)
       return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
@@ -1255,12 +1295,13 @@ async function proveWith(keys, values, json, live) {
   }
   const flags = tamperFlags(proof.testDiff, cases.map((c) => c.test_key));
   const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
-  const proven = verdicts.filter((v) => v.verdict === "proven").length;
+  const count = (kind) => verdicts.filter((v) => v.verdict === kind).length;
   if (process.env.GITHUB_STEP_SUMMARY)
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (process.env.GITHUB_OUTPUT) {
-    await appendFile(process.env.GITHUB_OUTPUT, `proven=${proven}
-total=${verdicts.length}
+    await appendFile(process.env.GITHUB_OUTPUT, `proven=${count("proven")}
+total=${verdicts.length - count("guard")}
+guards=${count("guard")}
 uploaded=${uploaded ?? 0}
 commit=${commit}
 `);
@@ -1277,7 +1318,7 @@ Uploaded ${uploaded} results for ${commit.slice(0, 7)}.`);
       console.log(`
 Results are recorded when this runs in CI with a CI key (tsn_).`);
   }
-  await publish(result);
+  await publish(result, process.env, sub);
   return ok ? EXIT.ok : EXIT.failed;
 }
 

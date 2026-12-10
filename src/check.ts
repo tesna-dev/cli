@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { CliError, EXIT, findConfig, request } from "./cli.ts";
 import { baseRef, type Case, DEFAULT_TESTS, find, git, globToRegex, type Outcome, runTests, storyKeys } from "./prove.ts";
 
@@ -9,6 +9,7 @@ type Row = Case & { status: Status };
 
 const LABEL: Record<Status, string> = { passing: "has a passing test", failing: "failing", missing: "no test yet" };
 const CLI = "npx @tesna-dev/cli";
+const NO_REPORT = "The test command wrote no JUnit report, so no test could be read. Run it yourself to see why.";
 
 async function evaluate(keys: string[], opts: { base?: string; project?: string; hook: boolean }) {
   const { config, sub } = await findConfig();
@@ -20,24 +21,29 @@ async function evaluate(keys: string[], opts: { base?: string; project?: string;
   const mergeBase = await git(["merge-base", await baseRef(opts.base), "HEAD"], root);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], root).catch(() => "");
   const log = await git(["log", "--format=%s%n%b", `${mergeBase}..HEAD`], root);
-  const stories = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(`${branch}\n${log}`, project);
+  const named = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(`${branch}\n${log}`, project);
 
   const tracked = await git(["diff", "--name-only", "--diff-filter=AMR", mergeBase], root);
   const untracked = await git(["ls-files", "--others", "--exclude-standard"], root);
   const changed = [...new Set(`${tracked}\n${untracked}`.split("\n").filter(Boolean))];
-  if (!stories.length || (opts.hook && !changed.length)) return { stories: [] as string[], rows: [] as Row[] };
+  if (!named.length || (opts.hook && !changed.length)) return { stories: [] as string[], rows: [] as Row[] };
 
+  const stories: string[] = [];
   const cases: Case[] = [];
-  for (const story of stories) {
+  for (const story of named) {
     const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
+    if (res.status === 404 && !keys.length) continue;
     const body = (await res.json().catch(() => ({}))) as { error?: string; test_cases?: { title: string; test_key: string | null }[] };
     if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+    stories.push(story);
     for (const t of body.test_cases ?? []) cases.push({ story, title: t.title, test_key: t.test_key });
   }
 
+  const testKeys = cases.flatMap((c) => (c.test_key ? ["-e", c.test_key] : []));
+  const keyed = testKeys.length ? (await git(["grep", "-l", "-I", "-i", "-F", "--untracked", ...testKeys], root).catch(() => "")).split("\n").filter(Boolean) : [];
   const prefix = sub ? `${sub}/` : "";
   const tests = globToRegex(config.tests ?? DEFAULT_TESTS);
-  const files = changed.filter((f) => f.startsWith(prefix) && tests.test(f.slice(prefix.length))).map((f) => f.slice(prefix.length));
+  const files = [...new Set([...changed, ...keyed])].filter((f) => f.startsWith(prefix) && tests.test(f.slice(prefix.length))).map((f) => f.slice(prefix.length));
   let results = new Map<string, Outcome>();
   if (files.length && cases.length) {
     const dir = await mkdtemp(join(tmpdir(), "tesna-check-"));
@@ -51,28 +57,47 @@ async function evaluate(keys: string[], opts: { base?: string; project?: string;
     const outcome = find(results, c);
     return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" ? "failing" : "missing" };
   });
-  return { stories, rows, note: files.length && !results.size ? "The test command wrote no JUnit report. Run it yourself to see why." : undefined };
+  return { stories, rows, note: files.length && cases.length && !results.size ? NO_REPORT : undefined };
 }
 
 const describe = (r: Row) => `${r.story}  ${r.title}${r.test_key ? ` (${r.test_key})` : ""}`;
 
+async function packageDirs() {
+  if ((await findConfig()).config.project) return [process.cwd()];
+  const root = await git(["rev-parse", "--show-toplevel"]);
+  const found = await git(["ls-files", "--cached", "--others", "--exclude-standard", "--", "tesna.yaml", "**/tesna.yaml"], root);
+  return found.split("\n").filter(Boolean).map((f) => join(root, dirname(f)));
+}
+
 async function hook(keys: string[], opts: { base?: string; project?: string; input: string }) {
   try {
-    let input: { stop_hook_active?: boolean; cwd?: string } = {};
+    let input: { stop_hook_active?: unknown; cwd?: unknown } | null = null;
     try {
       input = JSON.parse(opts.input);
     } catch {}
-    if (input.stop_hook_active === true) return EXIT.ok;
+    if (!input || typeof input !== "object" || input.stop_hook_active !== false) return EXIT.ok;
     if (typeof input.cwd === "string") process.chdir(input.cwd);
-    const { stories, rows } = await evaluate(keys, { ...opts, hook: true });
+    const stories: string[] = [];
+    const rows: Row[] = [];
+    const notes = new Set<string>();
+    for (const dir of await packageDirs()) {
+      process.chdir(dir);
+      const part = await evaluate(keys, { ...opts, hook: true }).catch(() => null);
+      if (!part) continue;
+      stories.push(...part.stories);
+      rows.push(...part.rows);
+      if (part.note) notes.add(part.note);
+    }
     const open = rows.filter((r) => r.status !== "passing");
     if (open.length) {
+      const list = [...new Set(stories)];
       const reason = [
-        `Tesna: before you call ${stories.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
+        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
         ...open.map((r) => `- ${describe(r)}: ${LABEL[r.status]}`),
+        ...notes,
         "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
         "Otherwise write or fix the code and the tests (put each test key in its test's name). Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead.",
-        `Then run \`${CLI} check ${stories.join(" ")}\` until it passes.`,
+        `Then run \`${CLI} check ${list.join(" ")}\` until it passes.`,
       ].join("\n");
       console.log(JSON.stringify({ decision: "block", reason }));
     }
@@ -82,7 +107,9 @@ async function hook(keys: string[], opts: { base?: string; project?: string; inp
 
 export async function check(keys: string[], opts: { base?: string; project?: string; json: boolean; hook: boolean; input: string }) {
   if (opts.hook) return hook(keys, opts);
-  const { stories, rows, note } = await evaluate(keys, opts);
+  const { stories, rows, note } = await evaluate(keys, opts).catch((e) => {
+    throw e instanceof CliError ? e : new CliError(e instanceof Error ? e.message.trim() : String(e), EXIT.usage);
+  });
   const open = rows.filter((r) => r.status !== "passing");
   const ok = !open.length;
   if (opts.json) {

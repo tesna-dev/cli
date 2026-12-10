@@ -58,3 +58,11 @@ test("a guard that still passes is accepted, every other test must fail first", 
   ]);
   assert.deepEqual(judge(cases, before, after).map((v) => v.verdict), ["guard", "proves_nothing", "proven", "fails"]);
 });
+
+test("renaming a test, or calling fit(), is not flagged; conditional skips are", () => {
+  const rename = diff("a.test.ts", ['-it("should show the balance", () => {', '+it("tes-1.shows-the-balance shows the balance", () => {']);
+  assert.deepEqual(tamperFlags(rename, ["tes-1.shows-the-balance"]), []);
+  assert.deepEqual(tamperFlags(diff("model.test.py", ["+    model.fit(X, y)", "+    exit(1)"]), []), []);
+  assert.deepEqual(tamperFlags(diff("a.test.ts", ['+it.skipIf(isCI)("tes-1.pay", () => {', "+  fit('x', () => {})"]), []).map((f) => f.kind), ["skip_added", "only_added"]);
+  assert.deepEqual(tamperFlags(diff("test_pay.py", ["-    assert total == 90", "+    pass"]), []).map((f) => f.kind), ["assertions_removed"]);
+});

@@ -247,14 +247,100 @@ test("the Stop hook never blocks when Tesna is unreachable", async () => {
   });
 });
 
-test("the Stop hook never blocks on input it cannot read", async () => {
-  const { server } = await fakeTesna({});
+test("the Stop hook never blocks on input it cannot read, or that is not a Stop event it knows", async () => {
+  const { server, hits } = await fakeTesna();
   try {
     await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
-      assert.deepEqual(await hook(dir, "null"), { code: 0, stdout: "" });
+      for (const input of ["null", "abc", "", "[1]", "{}", '{"stop_hook_active":"no"}']) {
+        assert.deepEqual(await hook(dir, input), { code: 0, stdout: "" }, input);
+      }
+      assert.deepEqual(hits, []);
+      assert.match((await hook(dir, { stop_hook_active: false })).stdout, /"decision":"block"/);
     });
   } finally {
     server.close();
+  }
+});
+
+test("a key in a commit message that is not a story does not switch the check off", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "see TES-404 for background"], { cwd: dir });
+      const blocked = JSON.parse((await hook(dir, { stop_hook_active: false })).stdout);
+      assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 agreed test cases/);
+      assert.doesNotMatch(blocked.reason, /TES-404/);
+      const listed = await check([]);
+      assert.equal(listed.code, EXIT.failed);
+      assert.match(listed.out, /check TES-12\n$/);
+      await assert.rejects(run(["check", "TES-404"]), (e: { code: number; message: string }) => e.code === EXIT.failed && /TES-404/.test(e.message));
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a test that already exists and was not changed on the branch still counts", async () => {
+  const { server } = await fakeTesna();
+  const existing = "pass tes-12.shows-the-balance\npass tes-12.rejects-an-expired-card\npass tes-12.applies-the-discount\n";
+  try {
+    await inRepo(
+      { "gift.js": "export const code = 1;\n" },
+      async (dir) => {
+        assert.equal((await check([])).code, EXIT.ok);
+        assert.deepEqual(await hook(dir, { stop_hook_active: false }), { code: 0, stdout: "" });
+      },
+      "tes-12-gift",
+      { ...BASE_FILES, "gift.test.js": existing },
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("the Stop hook says so when the test command writes no report", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\ntest: node -e 0 {junit} {files}\n", "gift.test.js": PASS_FAIL }, async (dir) => {
+      const { reason } = JSON.parse((await hook(dir, { stop_hook_active: false })).stdout);
+      assert.match(reason, /The test command wrote no JUnit report/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("from the root of a monorepo, the Stop hook checks the package that has tesna.yaml", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo(
+      {
+        "packages/web/tesna.yaml": BASE_FILES["tesna.yaml"],
+        "packages/web/run.mjs": RUNNER,
+        "packages/web/gift.test.js": PASS_FAIL,
+        "packages/api/README.md": "no Tesna here\n",
+      },
+      async (dir) => {
+        const blocked = JSON.parse((await hook(dir, { stop_hook_active: false, cwd: dir })).stdout);
+        assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 agreed test cases/);
+        assert.match(blocked.reason, /tes-12\.rejects-an-expired-card\): failing/);
+      },
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("check outside a git repository is a usage error, not a stack trace", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-check-nogit-"));
+  const cwd = process.cwd();
+  await writeFile(join(dir, "tesna.yaml"), BASE_FILES["tesna.yaml"]);
+  process.chdir(dir);
+  try {
+    await assert.rejects(run(["check", "TES-12"]), (e: { code: number; name: string }) => e.code === EXIT.usage && e.name === "Error");
+  } finally {
+    process.chdir(cwd);
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -327,6 +413,13 @@ test("--hooks never overwrites a settings file it cannot read", async () => {
   } finally {
     server.close();
   }
+});
+
+test("--hooks refuses a settings file whose hooks are not the shape Claude Code expects", () => {
+  for (const bad of ['{"hooks":{"Stop":{}}}', '{"hooks":[]}', '{"hooks":"x"}']) {
+    assert.throws(() => withStopHook(bad), (e: { code: number }) => e.code === EXIT.usage, bad);
+  }
+  assert.match(withStopHook('{"hooks":{"Stop":[{"hooks":"odd"},null]}}') ?? "", /check --hook/);
 });
 
 test("withStopHook starts from nothing and leaves an up-to-date file alone", () => {

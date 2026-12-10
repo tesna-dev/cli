@@ -45,8 +45,11 @@ outputs:
     description: Test cases proven
     value: ${{ steps.prove.outputs.proven }}
   total:
-    description: Test cases checked
+    description: Test cases that have to be proven (guards are counted apart)
     value: ${{ steps.prove.outputs.total }}
+  guards:
+    description: Guard test cases that still pass
+    value: ${{ steps.prove.outputs.guards }}
   uploaded:
     description: Results uploaded to Tesna
     value: ${{ steps.prove.outputs.uploaded }}
@@ -67,7 +70,7 @@ runs:
         TESNA_ENV: ${{ inputs.env }}
         TESNA_STATUS: ${{ inputs.status }}
         TESNA_COMMENT: ${{ inputs.comment }}
-        GITHUB_TOKEN: ${{ inputs.github-token }}
+        TESNA_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         args=(prove)
         if [ -n "$TESNA_BASE" ]; then args+=(--base "$TESNA_BASE"); fi

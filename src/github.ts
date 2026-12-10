@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { type Result, summaryMarkdown, tally } from "./prove.ts";
 
-export const MARKER = "<!-- tesna-prove -->";
+export const marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 
 export function statusDescription(r: Result) {
   const t = tally(r.verdicts);
@@ -9,12 +9,12 @@ export function statusDescription(r: Result) {
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
 
-export const commentBody = (r: Result) => `${MARKER}\n${summaryMarkdown(r)}\n<sub>Checked by [Tesna](https://tesna.dev).</sub>\n`;
+export const commentBody = (r: Result, sub = "") => `${marker(sub)}\n${summaryMarkdown(r)}\n<sub>Checked by [Tesna](https://tesna.dev).</sub>\n`;
 
 async function api(env: NodeJS.ProcessEnv, method: string, path: string, body?: unknown) {
   const res = await fetch(`${(env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "")}${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" },
+    headers: { authorization: `Bearer ${env.TESNA_GITHUB_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });
@@ -44,16 +44,16 @@ function pullRequestNumber(env: NodeJS.ProcessEnv) {
   }
 }
 
-export async function publish(r: Result, env = process.env) {
+export async function publish(r: Result, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
   const number = pullRequestNumber(env);
-  if (!env.GITHUB_TOKEN || !repo || !number) return;
+  if (!env.TESNA_GITHUB_TOKEN || !repo || !number) return;
   if (env.TESNA_STATUS !== "false") {
     const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
     await attempt("set the commit status", "statuses", () =>
       api(env, "POST", `/repos/${repo}/statuses/${r.commit}`, {
         state: r.ok ? "success" : "failure",
-        context: "Tesna prove",
+        context: sub ? `Tesna prove (${sub})` : "Tesna prove",
         description: statusDescription(r),
         ...(run && { target_url: run }),
       }),
@@ -64,9 +64,9 @@ export async function publish(r: Result, env = process.env) {
       const base = `/repos/${repo}/issues`;
       for (let page = 1; ; page++) {
         const comments = (await api(env, "GET", `${base}/${number}/comments?per_page=100&page=${page}`)) as { id: number; body?: string }[];
-        const mine = comments.find((c) => c.body?.includes(MARKER));
-        if (mine) return api(env, "PATCH", `${base}/comments/${mine.id}`, { body: commentBody(r) });
-        if (comments.length < 100) return api(env, "POST", `${base}/${number}/comments`, { body: commentBody(r) });
+        const mine = comments.find((c) => c.body?.includes(marker(sub)));
+        if (mine) return api(env, "PATCH", `${base}/comments/${mine.id}`, { body: commentBody(r, sub) });
+        if (comments.length < 100) return api(env, "POST", `${base}/${number}/comments`, { body: commentBody(r, sub) });
       }
     });
   }

@@ -5,7 +5,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commentBody, MARKER, publish, statusDescription } from "../src/github.ts";
+import { commentBody, marker, publish, statusDescription } from "../src/github.ts";
+
+const MARKER = marker();
 import type { Result, Verdict } from "../src/prove.ts";
 
 const v = (verdict: Verdict["verdict"], title = verdict as string): Verdict => ({ story: "TES-1", title, test_key: "k", verdict });
@@ -54,7 +56,7 @@ async function withEnv(url: string, extra: Record<string, string>, fn: (env: Nod
   const event = join(dir, "event.json");
   await writeFile(event, JSON.stringify({ pull_request: { number: 7, head: { sha: "abc1234def" } } }));
   try {
-    await fn({ GITHUB_API_URL: url, GITHUB_REPOSITORY: "acme/shop", GITHUB_TOKEN: "ghs_test", GITHUB_EVENT_PATH: event, GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "555", ...extra });
+    await fn({ GITHUB_API_URL: url, GITHUB_REPOSITORY: "acme/shop", TESNA_GITHUB_TOKEN: "ghs_test", GITHUB_EVENT_PATH: event, GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "555", ...extra });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -117,12 +119,24 @@ test("a later run updates its own comment in place", async () => {
   }
 });
 
+test("in a monorepo each package gets its own status and its own comment", async () => {
+  const gh = await fakeGitHub({ existing: [{ id: 42, body: `${MARKER}\nfrom the root package` }] });
+  try {
+    await withEnv(gh.url, {}, (env) => publish(result([v("proven")], true), env, "packages/web"));
+    assert.equal(gh.calls[0].body.context, "Tesna prove (packages/web)");
+    assert.equal(gh.calls[2].method, "POST");
+    assert.ok(String(gh.calls[2].body.body).startsWith("<!-- tesna-prove packages/web -->"));
+  } finally {
+    gh.server.close();
+  }
+});
+
 test("status and comment can each be turned off, and nothing is posted outside a pull request", async () => {
   const gh = await fakeGitHub();
   try {
     await withEnv(gh.url, { TESNA_STATUS: "false", TESNA_COMMENT: "false" }, (env) => publish(result([v("proven")]), env));
     await withEnv(gh.url, { GITHUB_EVENT_PATH: "/nonexistent.json" }, (env) => publish(result([v("proven")]), env));
-    await withEnv(gh.url, { GITHUB_TOKEN: "" }, (env) => publish(result([v("proven")]), env));
+    await withEnv(gh.url, { TESNA_GITHUB_TOKEN: "" }, (env) => publish(result([v("proven")]), env));
     assert.equal(gh.calls.length, 0);
   } finally {
     gh.server.close();
