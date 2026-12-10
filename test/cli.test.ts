@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
 
+for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
+
 test("adds the Tesna section once, after existing content", () => {
   const once = withAgentsSection("# My repo\n\nRules.\n");
   assert.match(once, /^# My repo\n\nRules\.\n\n## Tesna/);

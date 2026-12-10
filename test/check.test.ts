@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EXIT, run, STOP_HOOK, withStopHook } from "../src/cli.ts";
 
+for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
+
 type Cases = Record<string, { title: string; test_key: string | null }[]>;
 
 const GIFT: Cases = {
