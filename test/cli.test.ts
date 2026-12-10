@@ -158,8 +158,8 @@ test("prove points to init when there is no test command", async () => {
   });
 });
 
-async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string }[] }[]) => Promise<void>) {
-  const uploads: { results: { key: string; status: string; message?: string }[] }[] = [];
+async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>) {
+  const uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[] = [];
   const server = createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
@@ -287,13 +287,13 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
       delete process.env.GITHUB_OUTPUT;
     }
     assert.deepEqual(
-      uploads[0].results.map((r) => [r.key, r.status]),
+      uploads[0].results.map((r) => [r.key, r.status, r.proof]),
       [
-        ["tes-1.part", "passed"],
-        ["tes-1.decimals", "passed"],
-        ["tes-1.expired", "passed"],
-        ["tes-1.full", "failed"],
-        ["tes-1.zero", "skipped"],
+        ["tes-1.part", "passed", "proven"],
+        ["tes-1.decimals", "passed", "guard"],
+        ["tes-1.expired", "passed", "proven"],
+        ["tes-1.full", "failed", "fails"],
+        ["tes-1.zero", "skipped", "proves_nothing"],
       ],
     );
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");

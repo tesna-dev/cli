@@ -560,6 +560,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
           key: v.test_key,
           status: isOk(v) || v.after !== "passed" ? v.after : "skipped",
           message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
+          proof: v.verdict,
         })),
       }),
     });

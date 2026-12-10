@@ -80,7 +80,8 @@ test: npx vitest run {files} --reporter=junit --outputFile={junit}
 
 `prove` tests commits: commit your work first. Run it from your agent and it only reports. Run it in CI with a CI
 key (`tsn_…`) as `TESNA_TOKEN` and it also uploads the results for the pull request's head commit, so results only
-ever come from CI, never from the agent's own word.
+ever come from CI, never from the agent's own word. Each result carries its verdict, so Tesna shows on the story which
+test cases are proven and which prove nothing.
 
 ```yaml
 # .github/workflows/tesna.yml

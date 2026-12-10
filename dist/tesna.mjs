@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 // package.json
 var package_default = {
   name: "@tesna-dev/cli",
-  version: "0.5.0",
+  version: "0.5.1",
   description: "Stories and their approved test cases, from your terminal and your coding agent",
   license: "MIT",
   type: "module",
@@ -1284,7 +1284,8 @@ async function proveWith(keys, values, json, live) {
         results: reportable.map((v) => ({
           key: v.test_key,
           status: isOk(v) || v.after !== "passed" ? v.after : "skipped",
-          message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`
+          message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
+          proof: v.verdict
         }))
       })
     });
