@@ -8,7 +8,7 @@ coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI 
 ```sh
 npm install -g @tesna-dev/cli   # or use npx @tesna-dev/cli <command>
 
-npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml, add a Tesna section to AGENTS.md
+npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml (project and test command), add a Tesna section to AGENTS.md
 npx @tesna-dev/cli todo          # stories ready to work on
 npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
 npx @tesna-dev/cli start TES-12  # claim it
@@ -29,7 +29,9 @@ In CI, set `TESNA_TOKEN` instead.
 
 ## What `init` writes
 
-- `tesna.yaml` with your project key, so commands know where to look.
+- `tesna.yaml` with your project key, so commands know where to look, and the test command for the runner it finds
+  in `package.json` (Vitest, Jest, Playwright, Mocha, node:test or bun test). A test command that is already there
+  is kept.
 - A `## Tesna` section in `AGENTS.md` (and `CLAUDE.md` if your repo has one) telling your agent to read the story
   and its test cases before coding, and to draft new work in Tesna first.
 
@@ -43,11 +45,14 @@ branch added or changed into the base, and runs them in both. Each linked test c
 - **fails**: fails on your commit
 - **no test ran** / **not automated yet**
 
-Tests are matched to test cases by their test key, the same way CI results are. Without keys, `prove` takes the
-story keys from the branch name and the commit messages since the base. It exits `0` only when every automated
-test case is proven.
+A test counts for a test case when the test key is in the test's name, on its own or inside a `describe` block:
+`test("tes-12.shows-the-balance shows the balance", ...)`. `tesna story TES-12` lists the keys. When several tests
+carry one key, a failing one decides. Without story keys on the command line, `prove` takes them from the branch
+name and the commit messages since the base. It exits `0` only when every automated test case is proven.
 
-Add your test command to `tesna.yaml`, with `{files}` for the test files and `{junit}` for a JUnit report:
+`init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
+JUnit report (Jest and Playwright get the report path through their own environment variables, and Jest needs the
+`jest-junit` package):
 
 ```yaml
 project: TES

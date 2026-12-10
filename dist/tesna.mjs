@@ -8,6 +8,45 @@ import { existsSync as existsSync2 } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
+// package.json
+var package_default = {
+  name: "@tesna-dev/cli",
+  version: "0.4.0",
+  description: "Stories and their approved test cases, from your terminal and your coding agent",
+  license: "MIT",
+  type: "module",
+  bin: {
+    tesna: "dist/tesna.mjs"
+  },
+  files: [
+    "dist"
+  ],
+  engines: {
+    node: ">=20"
+  },
+  repository: {
+    type: "git",
+    url: "https://github.com/tesna-dev/cli"
+  },
+  homepage: "https://tesna.dev",
+  keywords: [
+    "claude-code",
+    "codex",
+    "cursor",
+    "mcp",
+    "acceptance-tests",
+    "spec-driven-development",
+    "ai-agents"
+  ],
+  scripts: {
+    build: "bun build src/bin.ts --target node --outfile dist/tesna.mjs",
+    test: "node --test test/*.test.ts",
+    prepublishOnly: "npm run build && npm test"
+  },
+  publishConfig: {
+    access: "public"
+  }
+};
 
 // src/prove.ts
 import { execFile, spawn } from "node:child_process";
@@ -57,7 +96,22 @@ function parseJUnit(xml) {
   }
   return results;
 }
-var find = (results, c) => (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
+var mentions = (name, key) => new RegExp(`(?:^|[^a-z0-9.-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9-])`, "i").test(name);
+function find(results, c) {
+  const exact = (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
+  if (exact || !c.test_key)
+    return exact;
+  let found;
+  for (const [name, outcome] of results) {
+    if (!mentions(name, c.test_key))
+      continue;
+    if (outcome === "failed")
+      return outcome;
+    if (found !== "passed")
+      found = outcome;
+  }
+  return found;
+}
 function judge(cases, before, after) {
   return cases.map((c) => {
     if (!c.test_key)
@@ -108,9 +162,14 @@ async function baseRef(explicit, env = process.env) {
   }
   throw new Error("No base branch found. Pass --base <ref>.");
 }
-function shell(command, cwd, quiet) {
+function shell(command, cwd, quiet, env = {}) {
   return new Promise((resolve) => {
-    const child = spawn(command, { cwd, shell: true, stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
+    const child = spawn(command, {
+      cwd,
+      shell: true,
+      stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"],
+      env: { ...process.env, ...env }
+    });
     child.on("close", (code) => resolve(code ?? 1));
   });
 }
@@ -151,7 +210,11 @@ async function checkout(commit, root, sub, overlay, install) {
 }
 async function runTests(dir, template, files, quiet) {
   const junit = join(dir, ".tesna-junit.xml");
-  await shell(testCommand(template, files, junit), dir, quiet);
+  await shell(testCommand(template, files, junit), dir, quiet, {
+    JEST_JUNIT_OUTPUT_FILE: junit,
+    PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
+    PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit
+  });
   try {
     return parseJUnit(await readFile(junit, "utf8"));
   } catch {
@@ -227,17 +290,27 @@ function summaryMarkdown(r) {
   ].join(`
 `);
 }
-var FRAMEWORKS = [
-  ["playwright", "Playwright"],
-  ["cypress", "Cypress"],
-  ["vitest", "Vitest"],
-  ["jest", "Jest"],
-  ["mocha", "Mocha"],
-  ["pytest", "pytest"],
-  ["node --test", "node:test"],
-  ["bun test", "bun test"]
+var RUNNERS = [
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "cypress", name: "Cypress" },
+  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}" },
+  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
+  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
+  { word: "pytest", name: "pytest" },
+  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
+  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" }
 ];
-var frameworkOf = (command) => FRAMEWORKS.find(([word]) => command.includes(word))?.[1];
+var frameworkOf = (command) => RUNNERS.find((r) => command.includes(r.word))?.name;
+function detectRunner(pkg) {
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const script = pkg?.scripts?.test ?? "";
+  const runner = RUNNERS.find((r) => r.test && script.includes(r.word)) ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
+  if (!runner?.test)
+    return;
+  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined };
+}
+var TEST_EXAMPLES = RUNNERS.filter((r) => r.word === "vitest" || r.word === "node --test").map((r) => `  test: ${r.test}`).join(`
+`);
 
 // src/cli.ts
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
@@ -248,7 +321,8 @@ var HELP = `tesna: stories and their approved test cases, from your terminal and
 Usage: tesna <command> [options]
 
 Commands:
-  init                 Sign in, pick the project, write tesna.yaml and add a Tesna section to AGENTS.md
+  init                 Sign in, pick the project, write tesna.yaml (project and test command) and add a
+                       Tesna section to AGENTS.md
   login [token]        Sign in through your browser (or save an agent token you already have)
   todo                 Stories in To Do, ready to work on
   story <KEY>          A story with its acceptance criteria and test cases
@@ -262,10 +336,12 @@ Commands:
 
 Options:
   --json               Machine-readable output
+  --project <key>      Project to use (default from tesna.yaml)
   --base <ref>         Branch to compare against in prove (default origin/main)
   --env <name>         Environment for uploaded results (default from tesna.yaml, else Web)
   --framework <name>   Test framework for link (default guessed from tesna.yaml's test command)
   --help               Show help
+  --version            Show the installed version
 
 Environment:
   TESNA_TOKEN          Agent token; overrides the saved one (use it in CI)
@@ -374,11 +450,10 @@ var AGENTS_SECTION = `## Tesna
 
 Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`npx @tesna-dev/cli --help\`, or \`tesna\` after \`npm install -g @tesna-dev/cli\`):
 
-- Before coding a story, read it with \`npx @tesna-dev/cli story <KEY> --json\` and build until its test cases pass.
-- Claim it first with \`npx @tesna-dev/cli start <KEY>\`.
-- Write an automated test for each test case, named with its test key, and link it with \`npx @tesna-dev/cli link <TEST_KEY> <file>\`.
-- Before opening a pull request, run \`npx @tesna-dev/cli prove <KEY>\` and keep going until every test case is proven: it must fail without your change and pass with it.
-- When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx @tesna-dev/cli draft\` (see \`npx @tesna-dev/cli draft --help\`) and give me the review link before writing code.
+- When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx @tesna-dev/cli draft\` (see \`npx @tesna-dev/cli draft --help\`) and give me the review link before writing code. Once I publish the draft, its stories are in To Do: list them with \`npx @tesna-dev/cli todo\`.
+- Before coding a story, claim it with \`npx @tesna-dev/cli start <KEY>\` and read it with \`npx @tesna-dev/cli story <KEY> --json\`. Build until its test cases pass.
+- Write an automated test for each test case and put its test key in the test's name, e.g. \`test("tes-12.shows-the-balance shows the balance", ...)\`. Then link the file with \`npx @tesna-dev/cli link <TEST_KEY> <file>\`.
+- Before opening a pull request, commit and run \`npx @tesna-dev/cli prove <KEY>\`. Keep going until every test case is proven: it must fail without your change and pass with it.
 - Never change or delete a test case to get green; propose the change in Tesna instead.
 `;
 function withAgentsSection(existing) {
@@ -465,13 +540,24 @@ async function login(token) {
   await listProjects();
   return { saved: configPath() };
 }
+async function findRunner() {
+  try {
+    return detectRunner(JSON.parse(await readText("package.json") ?? "null"));
+  } catch {
+    return;
+  }
+}
 async function init(project, json) {
   if (!(await settings()).token)
     await login(undefined);
+  const existing = await readText("tesna.yaml") ?? "";
+  const config = parseYaml(existing);
+  const wanted = project ?? config.project;
   const projects = await listProjects();
-  if (!projects.length)
-    throw new CliError("This workspace has no projects yet. Create one in Tesna first.", EXIT.failed);
-  let picked = project ? projects.find((p) => p.key.toLowerCase() === project.toLowerCase() || p.name === project) : undefined;
+  if (!projects.length) {
+    throw new CliError(`This workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
+  }
+  let picked = wanted ? projects.find((p) => p.key.toLowerCase() === wanted.toLowerCase() || p.name === wanted) : undefined;
   if (project && !picked)
     throw new CliError(`No project ${project}. Projects: ${projects.map((p) => p.key).join(", ")}`, EXIT.usage);
   if (!picked && projects.length === 1)
@@ -484,8 +570,11 @@ async function init(project, json) {
     if (!picked)
       throw new CliError("No such project.", EXIT.usage);
   }
-  const existing = await readText("tesna.yaml") ?? "";
-  await writeFile2("tesna.yaml", setYamlKey(existing, "project", picked.key));
+  const runner = config.test ? undefined : await findRunner();
+  const yaml = setYamlKey(existing, "project", picked.key);
+  await writeFile2("tesna.yaml", runner ? `${yaml.trimEnd()}
+test: ${runner.test}
+` : yaml);
   if (process.env.TESNA_URL)
     await saveConfig({ ...await readConfig(), url: (await settings()).url });
   const files = ["AGENTS.md"];
@@ -493,7 +582,24 @@ async function init(project, json) {
     files.push("CLAUDE.md");
   for (const f of files)
     await writeFile2(f, withAgentsSection(await readText(f) ?? ""));
-  return { project: picked.key, wrote: ["tesna.yaml", ...files] };
+  return { project: picked.key, wrote: ["tesna.yaml", ...files], test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+}
+function printInit(res) {
+  console.log(`Project ${res.project}. Wrote ${res.wrote.join(", ")}.`);
+  if (res.runner)
+    console.log(`
+Found ${res.runner}. tesna prove will run:
+  ${res.test}
+Change the test line in tesna.yaml if your tests run another way.`);
+  if (res.needs)
+    console.log(`${res.runner} needs ${res.needs} to write its report: npm install -D ${res.needs}`);
+  if (!res.test)
+    console.log(`
+No test runner found. Before tesna prove, add your test command to tesna.yaml, e.g.
+${TEST_EXAMPLES}`);
+  console.log(`
+Next: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.
+` + "See what's ready to build with `tesna todo`.");
 }
 function gitRoot() {
   try {
@@ -529,6 +635,8 @@ Test cases (${tests.length})`);
   tests.forEach((t, i) => {
     console.log(`
 ${i + 1}. ${t.title}`);
+    if (t.test_key)
+      console.log(`   Test key: ${t.test_key}`);
     if (t.preconditions)
       console.log(`   Preconditions: ${t.preconditions}`);
     (t.steps ?? []).forEach((step, n) => console.log(`   ${n + 1}) ${step.action}${step.test_data ? ` [${step.test_data}]` : ""} -> ${step.expected}`));
@@ -550,12 +658,17 @@ async function run(argv) {
       project: { type: "string" },
       base: { type: "string" },
       env: { type: "string" },
-      framework: { type: "string" }
+      framework: { type: "string" },
+      version: { type: "boolean" }
     }
   });
   const [command, arg] = positionals;
   const json = Boolean(values.json);
   const out = (data, text) => json ? console.log(JSON.stringify(data, null, 2)) : text();
+  if (values.version) {
+    console.log(package_default.version);
+    return EXIT.ok;
+  }
   if (!command || command === "help" || values.help && command !== "draft") {
     console.log(HELP);
     return command || values.help ? EXIT.ok : EXIT.usage;
@@ -568,7 +681,7 @@ async function run(argv) {
     }
     case "init": {
       const res = await init(values.project, json);
-      out(res, () => console.log(`Project ${res.project}. Wrote ${res.wrote.join(", ")}.`));
+      out(res, () => printInit(res));
       return EXIT.ok;
     }
     case "todo": {
@@ -631,7 +744,8 @@ async function run(argv) {
         payload.project = await projectFromYaml();
       const res = await callTool("draft_breakdown", payload);
       out(res, () => console.log(`${res.message ?? "Drafted."}
-Review: ${res.review_url}`));
+Review: ${res.review_url}
+Once it's published, find the stories with \`tesna todo\`.`));
       return EXIT.ok;
     }
     case "prove":
@@ -646,9 +760,7 @@ async function prove(keys, values, json) {
   if (!project)
     throw new CliError("No project. Run `tesna init` first.", EXIT.usage);
   if (!config.test) {
-    throw new CliError(`Add a test command to tesna.yaml, with {files} for the test files and {junit} for a JUnit report, e.g.
-` + `  test: npx vitest run {files} --reporter=junit --outputFile={junit}
-` + "  test: node --test --test-reporter=junit --test-reporter-destination={junit} {files}", EXIT.usage);
+    throw new CliError("tesna.yaml has no test command. Run `tesna init` to detect it, or add one with {files} for the test files and {junit} for a JUnit report, e.g.\n" + TEST_EXAMPLES, EXIT.usage);
   }
   let proof;
   try {

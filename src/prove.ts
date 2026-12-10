@@ -55,8 +55,20 @@ export type Verdict = Case & {
   after?: Outcome | "missing";
 };
 
-const find = (results: Map<string, Outcome>, c: Case) =>
-  (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
+export const mentions = (name: string, key: string) =>
+  new RegExp(`(?:^|[^a-z0-9.-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:$|[^a-z0-9-])`, "i").test(name);
+
+function find(results: Map<string, Outcome>, c: Case) {
+  const exact = (c.test_key && results.get(c.test_key)) ?? results.get(c.title.trim());
+  if (exact || !c.test_key) return exact;
+  let found: Outcome | undefined;
+  for (const [name, outcome] of results) {
+    if (!mentions(name, c.test_key)) continue;
+    if (outcome === "failed") return outcome;
+    if (found !== "passed") found = outcome;
+  }
+  return found;
+}
 
 export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<string, Outcome>): Verdict[] {
   return cases.map((c) => {
@@ -112,9 +124,14 @@ export async function baseRef(explicit?: string, env = process.env) {
   throw new Error("No base branch found. Pass --base <ref>.");
 }
 
-function shell(command: string, cwd: string, quiet: boolean) {
+function shell(command: string, cwd: string, quiet: boolean, env: NodeJS.ProcessEnv = {}) {
   return new Promise<number>((resolve) => {
-    const child = spawn(command, { cwd, shell: true, stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"] });
+    const child = spawn(command, {
+      cwd,
+      shell: true,
+      stdio: quiet ? "ignore" : ["ignore", "inherit", "inherit"],
+      env: { ...process.env, ...env },
+    });
     child.on("close", (code) => resolve(code ?? 1));
   });
 }
@@ -156,7 +173,11 @@ async function checkout(commit: string, root: string, sub: string, overlay: { pa
 
 async function runTests(dir: string, template: string, files: string[], quiet: boolean) {
   const junit = join(dir, ".tesna-junit.xml");
-  await shell(testCommand(template, files, junit), dir, quiet);
+  await shell(testCommand(template, files, junit), dir, quiet, {
+    JEST_JUNIT_OUTPUT_FILE: junit,
+    PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
+    PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
+  });
   try {
     return parseJUnit(await readFile(junit, "utf8"));
   } catch {
@@ -238,15 +259,29 @@ export function summaryMarkdown(r: { commit: string; stories: string[]; uploaded
   ].join("\n");
 }
 
-const FRAMEWORKS = [
-  ["playwright", "Playwright"],
-  ["cypress", "Cypress"],
-  ["vitest", "Vitest"],
-  ["jest", "Jest"],
-  ["mocha", "Mocha"],
-  ["pytest", "pytest"],
-  ["node --test", "node:test"],
-  ["bun test", "bun test"],
-] as const;
+type Runner = { word: string; name: string; dep?: string; test?: string; needs?: string };
 
-export const frameworkOf = (command: string) => FRAMEWORKS.find(([word]) => command.includes(word))?.[1];
+const RUNNERS: Runner[] = [
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "cypress", name: "Cypress" },
+  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}" },
+  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
+  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
+  { word: "pytest", name: "pytest" },
+  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
+  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" },
+];
+
+export const frameworkOf = (command: string) => RUNNERS.find((r) => command.includes(r.word))?.name;
+
+type Pkg = { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+
+export function detectRunner(pkg: Pkg | null) {
+  const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
+  const script = pkg?.scripts?.test ?? "";
+  const runner = RUNNERS.find((r) => r.test && script.includes(r.word)) ?? RUNNERS.find((r) => r.test && r.dep && r.dep in deps);
+  if (!runner?.test) return undefined;
+  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined };
+}
+
+export const TEST_EXAMPLES = RUNNERS.filter((r) => r.word === "vitest" || r.word === "node --test").map((r) => `  test: ${r.test}`).join("\n");

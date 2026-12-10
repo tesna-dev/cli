@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { frameworkOf, globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
+import { detectRunner, frameworkOf, globToRegex, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -91,4 +91,47 @@ test("guesses the framework from the test command", () => {
   assert.equal(frameworkOf("npx vitest run {files} --reporter=junit --outputFile={junit}"), "Vitest");
   assert.equal(frameworkOf("node --test --test-reporter=junit {files}"), "node:test");
   assert.equal(frameworkOf("make check"), undefined);
+});
+
+test("a test is matched by the key anywhere in its name, never by a shorter key", () => {
+  const cases = [
+    { story: "TES-1", title: "Pay", test_key: "tes-1.pay" },
+    { story: "TES-1", title: "Pay twice", test_key: "tes-1.pay-twice" },
+    { story: "TES-12", title: "Shows the balance", test_key: "tes-12.shows-the-balance" },
+  ];
+  const before = new Map<string, Outcome>([
+    ["gift cards > tes-12.shows-the-balance shows the balance", "failed"],
+    ["tes-1.pay-twice", "failed"],
+  ]);
+  const after = new Map<string, Outcome>([
+    ["gift cards > tes-12.shows-the-balance shows the balance", "passed"],
+    ["tes-1.pay-twice", "passed"],
+  ]);
+  const verdicts = judge(cases, before, after);
+  assert.deepEqual(verdicts.map((v) => v.verdict), ["not_run", "proven", "proven"]);
+  assert.equal(mentions("Checkout: TES-1.PAY.", "tes-1.pay"), true);
+  assert.equal(mentions("xtes-1.pay", "tes-1.pay"), false);
+});
+
+test("one failing test among several that carry the key fails the test case", () => {
+  const cases = [{ story: "TES-2", title: "Refund", test_key: "tes-2.refund" }];
+  const after = new Map<string, Outcome>([
+    ["tes-2.refund full", "passed"],
+    ["tes-2.refund partial", "failed"],
+  ]);
+  assert.equal(judge(cases, new Map(), after)[0].verdict, "fails");
+});
+
+test("picks the runner from the test script first, then from what is installed", () => {
+  assert.equal(detectRunner({ scripts: { test: "vitest run" }, devDependencies: { vitest: "1", "@playwright/test": "1" } })?.name, "Vitest");
+  assert.equal(detectRunner({ devDependencies: { "@playwright/test": "1" } })?.test, "npx playwright test {files} --reporter=junit");
+  assert.equal(detectRunner({ scripts: { test: "node --test" } })?.name, "node:test");
+  assert.equal(detectRunner({ scripts: { test: "echo no tests" } }), undefined);
+  assert.equal(detectRunner({ devDependencies: { cypress: "1" } }), undefined);
+  assert.equal(detectRunner(null), undefined);
+});
+
+test("says when Jest needs jest-junit for its report", () => {
+  assert.equal(detectRunner({ devDependencies: { jest: "29" } })?.needs, "jest-junit");
+  assert.equal(detectRunner({ devDependencies: { jest: "29", "jest-junit": "16" } })?.needs, undefined);
 });
