@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, testCommand } from "../src/prove.ts";
+import { globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -66,4 +66,22 @@ test("reads tesna.yaml keys", () => {
     test: "npx vitest run {files}",
     env: "Web",
   });
+});
+
+test("the CI summary lists every test case with its verdict", () => {
+  const md = summaryMarkdown({
+    commit: "abc1234def",
+    stories: ["CHE-1"],
+    uploaded: 2,
+    verdicts: [
+      { story: "CHE-1", title: "Covers | part", test_key: "k1", verdict: "proven" },
+      { story: "CHE-1", title: "Always green", test_key: "k2", verdict: "proves_nothing" },
+      { story: "CHE-1", title: "Manual", test_key: null, verdict: "not_automated" },
+    ],
+  });
+  assert.match(md, /1 of 3 test cases proven/);
+  assert.match(md, /`abc1234`/);
+  assert.match(md, /\| ✅ \| CHE-1 \| Covers \\\| part \| proven/);
+  assert.match(md, /\| ❌ \| CHE-1 \| Always green \| proves nothing/);
+  assert.match(md, /Uploaded 2 results/);
 });

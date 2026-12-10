@@ -1,0 +1,61 @@
+name: Tesna prove
+description: Prove each story's test cases on this pull request. Every linked test must fail without the change and pass with it; results go to Tesna with the commit.
+author: Tesna
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  token:
+    description: Tesna CI key (tsn_...). Store it as a repository secret.
+    required: true
+  stories:
+    description: Story keys to prove, separated by spaces (e.g. TES-12 TES-14). Default is the keys in the branch name and commit messages.
+    required: false
+    default: ""
+  working-directory:
+    description: Folder that holds tesna.yaml.
+    required: false
+    default: "."
+  base:
+    description: Base ref to compare against. Default is the pull request's base branch.
+    required: false
+    default: ""
+  env:
+    description: Tesna environment for the results. Default is env in tesna.yaml, else Web.
+    required: false
+    default: ""
+  url:
+    description: Tesna address.
+    required: false
+    default: https://app.tesna.dev
+outputs:
+  proven:
+    description: Test cases proven
+    value: ${{ steps.prove.outputs.proven }}
+  total:
+    description: Test cases checked
+    value: ${{ steps.prove.outputs.total }}
+  uploaded:
+    description: Results uploaded to Tesna
+    value: ${{ steps.prove.outputs.uploaded }}
+  commit:
+    description: Commit the results belong to
+    value: ${{ steps.prove.outputs.commit }}
+runs:
+  using: composite
+  steps:
+    - id: prove
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TESNA_TOKEN: ${{ inputs.token }}
+        TESNA_URL: ${{ inputs.url }}
+        TESNA_STORIES: ${{ inputs.stories }}
+        TESNA_BASE: ${{ inputs.base }}
+        TESNA_ENV: ${{ inputs.env }}
+      run: |
+        args=(prove)
+        if [ -n "$TESNA_BASE" ]; then args+=(--base "$TESNA_BASE"); fi
+        if [ -n "$TESNA_ENV" ]; then args+=(--env "$TESNA_ENV"); fi
+        read -ra keys <<< "$TESNA_STORIES"
+        node "$GITHUB_ACTION_PATH/dist/tesna.mjs" "${args[@]}" "${keys[@]}"

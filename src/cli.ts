@@ -1,10 +1,10 @@
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown } from "./prove.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
@@ -374,10 +374,11 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   const ok = automated.length > 0 && automated.every((v) => v.verdict === "proven");
 
   const { token } = await settings();
+  const commit = prHeadSha() ?? run.head;
   let uploaded: number | undefined;
   if (token?.startsWith("tsn_") && reportable.length) {
     const env = values.env ?? config.env ?? "Web";
-    const query = new URLSearchParams({ project, env, sha: prHeadSha() ?? run.head });
+    const query = new URLSearchParams({ project, env, sha: commit });
     const res = await request(`/api/v1/runs/ingest?${query}`, {
       method: "POST",
       body: JSON.stringify({
@@ -393,13 +394,17 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
     uploaded = body.matched ?? 0;
   }
 
-  const result = { commit: run.head, base: run.mergeBase, stories: wanted, ok, uploaded, verdicts };
+  const result = { commit, base: run.mergeBase, stories: wanted, ok, uploaded, verdicts };
+  const proven = verdicts.filter((v) => v.verdict === "proven").length;
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
+  if (process.env.GITHUB_OUTPUT) {
+    await appendFile(process.env.GITHUB_OUTPUT, `proven=${proven}\ntotal=${verdicts.length}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`);
+  }
   if (json) console.log(JSON.stringify(result, null, 2));
   else {
-    console.log(`Proving ${wanted.join(", ")} on ${run.head.slice(0, 7)} against ${run.mergeBase.slice(0, 7)}\n`);
+    console.log(`Proving ${wanted.join(", ")} on ${commit.slice(0, 7)} against ${run.mergeBase.slice(0, 7)}\n`);
     for (const v of verdicts) console.log(`${v.verdict === "proven" ? "✓" : v.verdict === "not_automated" ? "·" : "✗"} ${v.story}  ${v.title}\n    ${LABEL[v.verdict]}`);
-    const proven = verdicts.filter((v) => v.verdict === "proven").length;
-    console.log(`\n${proven} of ${verdicts.length} test cases proven.${uploaded === undefined ? " Results upload from CI (a tsn_ key)." : ` Uploaded ${uploaded} results for ${run.head.slice(0, 7)}.`}`);
+    console.log(`\n${proven} of ${verdicts.length} test cases proven.${uploaded === undefined ? " Results upload from CI (a tsn_ key)." : ` Uploaded ${uploaded} results for ${commit.slice(0, 7)}.`}`);
   }
   return ok ? EXIT.ok : EXIT.failed;
 }

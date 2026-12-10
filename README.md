@@ -66,16 +66,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0          # prove needs the base branch's history
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
-      - run: npx tesna prove
-        env:
-          TESNA_TOKEN: ${{ secrets.TESNA_TOKEN }}
+      - uses: tesna-dev/cli@v0
+        with:
+          token: ${{ secrets.TESNA_TOKEN }}   # a CI key from Tesna, Settings > API keys
 ```
+
+The action fetches the history it needs, proves the stories named in the branch and commits (or pass
+`stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
+to the job summary. The step fails unless every automated test case is proven. Other inputs: `working-directory`
+(where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total`, `uploaded`, `commit`.
+
+When every test case of a story is proven on a commit, Tesna moves the story to In QA, or to Done once that
+commit is merged into your default branch.
 
 In a monorepo, put `tesna.yaml` in the package; `prove` runs the test command there and matches test files
 relative to it.

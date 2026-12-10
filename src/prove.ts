@@ -219,3 +219,21 @@ export function globToRegex(glob: string) {
 }
 
 export const DEFAULT_TESTS = "**/*.test.* **/*.spec.* **/__tests__/** **/tests/** **/test/**";
+
+export function summaryMarkdown(r: { commit: string; stories: string[]; uploaded?: number; verdicts: Verdict[] }) {
+  const proven = r.verdicts.filter((v) => v.verdict === "proven").length;
+  const icon = (v: Verdict) => (v.verdict === "proven" ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
+  const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  return [
+    `### Tesna prove · ${proven} of ${r.verdicts.length} test cases proven`,
+    "",
+    `Stories ${r.stories.join(", ")} on commit \`${r.commit.slice(0, 7)}\`. Each test must fail without the change and pass with it.`,
+    "",
+    "| | Story | Test case | Verdict |",
+    "| --- | --- | --- | --- |",
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${v.story} | ${cell(v.title)} | ${LABEL[v.verdict]} |`),
+    "",
+    r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
+    "",
+  ].join("\n");
+}
