@@ -138,13 +138,13 @@ async function listProjects() {
 
 export const AGENTS_SECTION = `## Tesna
 
-Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`npx tesna --help\`):
+Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`npx @tesna/cli --help\`, or \`tesna\` after \`npm install -g @tesna/cli\`):
 
-- Before coding a story, read it with \`npx tesna story <KEY> --json\` and build until its test cases pass.
-- Claim it first with \`npx tesna start <KEY>\`.
+- Before coding a story, read it with \`npx @tesna/cli story <KEY> --json\` and build until its test cases pass.
+- Claim it first with \`npx @tesna/cli start <KEY>\`.
 - Write an automated test for each test case, named with its test key, and link it in Tesna.
-- Before opening a pull request, run \`npx tesna prove <KEY>\` and keep going until every test case is proven: it must fail without your change and pass with it.
-- When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx tesna draft\` (see \`npx tesna draft --help\`) and give me the review link before writing code.
+- Before opening a pull request, run \`npx @tesna/cli prove <KEY>\` and keep going until every test case is proven: it must fail without your change and pass with it.
+- When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx @tesna/cli draft\` (see \`npx @tesna/cli draft --help\`) and give me the review link before writing code.
 - Never change or delete a test case to get green; propose the change in Tesna instead.
 `;
 

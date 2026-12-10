@@ -1,18 +1,38 @@
 {
-  "name": "tesna",
-  "version": "0.2.0",
+  "name": "@tesna/cli",
+  "version": "0.2.1",
   "description": "Stories and their approved test cases, from your terminal and your coding agent",
   "license": "MIT",
   "type": "module",
-  "bin": { "tesna": "dist/tesna.mjs" },
-  "files": ["dist"],
-  "engines": { "node": ">=20" },
-  "repository": { "type": "git", "url": "https://github.com/tesna-dev/cli" },
+  "bin": {
+    "tesna": "dist/tesna.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tesna-dev/cli"
+  },
   "homepage": "https://tesna.dev",
-  "keywords": ["claude-code", "codex", "cursor", "mcp", "acceptance-tests", "spec-driven-development", "ai-agents"],
+  "keywords": [
+    "claude-code",
+    "codex",
+    "cursor",
+    "mcp",
+    "acceptance-tests",
+    "spec-driven-development",
+    "ai-agents"
+  ],
   "scripts": {
     "build": "bun build src/bin.ts --target node --outfile dist/tesna.mjs",
     "test": "node --test test/*.test.ts",
     "prepublishOnly": "npm run build && npm test"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
