@@ -1,0 +1,12 @@
+{
+  "name": "tesna",
+  "description": "Tesna for coding agents: stories with agreed test cases, and a gate that stops \"done\" until they pass",
+  "owner": { "name": "Tesna", "url": "https://tesna.dev" },
+  "plugins": [
+    {
+      "name": "tesna",
+      "source": "./",
+      "description": "A skill for the Tesna story-to-test workflow and a Stop hook that blocks \"done\" until the agreed tests pass"
+    }
+  ]
+}

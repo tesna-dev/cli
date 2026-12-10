@@ -28,13 +28,28 @@ inputs:
     description: Tesna address.
     required: false
     default: https://app.tesna.dev
+  github-token:
+    description: Token used to set the Tesna prove commit status and write the pull request comment. Needs statuses write and pull-requests write.
+    required: false
+    default: ${{ github.token }}
+  status:
+    description: Set a Tesna prove commit status on the pull request's head commit.
+    required: false
+    default: "true"
+  comment:
+    description: Write one pull request comment with the verdicts and keep it up to date on later runs.
+    required: false
+    default: "true"
 outputs:
   proven:
     description: Test cases proven
     value: ${{ steps.prove.outputs.proven }}
   total:
-    description: Test cases checked
+    description: Test cases that have to be proven (guards are counted apart)
     value: ${{ steps.prove.outputs.total }}
+  guards:
+    description: Guard test cases that still pass
+    value: ${{ steps.prove.outputs.guards }}
   uploaded:
     description: Results uploaded to Tesna
     value: ${{ steps.prove.outputs.uploaded }}
@@ -53,6 +68,9 @@ runs:
         TESNA_STORIES: ${{ inputs.stories }}
         TESNA_BASE: ${{ inputs.base }}
         TESNA_ENV: ${{ inputs.env }}
+        TESNA_STATUS: ${{ inputs.status }}
+        TESNA_COMMENT: ${{ inputs.comment }}
+        TESNA_GITHUB_TOKEN: ${{ inputs.github-token }}
       run: |
         args=(prove)
         if [ -n "$TESNA_BASE" ]; then args+=(--base "$TESNA_BASE"); fi

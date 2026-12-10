@@ -1,0 +1,12 @@
+{
+  "name": "tesna",
+  "version": "0.5.0",
+  "description": "Done means the agreed tests pass: Tesna's story and test-case workflow, plus a Stop hook that keeps Claude Code working until they do",
+  "author": {
+    "name": "Tesna",
+    "url": "https://tesna.dev"
+  },
+  "homepage": "https://tesna.dev",
+  "repository": "https://github.com/tesna-dev/cli",
+  "license": "MIT"
+}

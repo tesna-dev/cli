@@ -8,12 +8,13 @@ coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI 
 ```sh
 npm install -g @tesna-dev/cli   # or use npx @tesna-dev/cli <command>
 
-npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml, add a Tesna section to AGENTS.md
+npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml (project and test command), add a Tesna section to AGENTS.md
 npx @tesna-dev/cli todo          # stories ready to work on
 npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
 npx @tesna-dev/cli start TES-12  # claim it
 npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a review link
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
+npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 
@@ -29,25 +30,44 @@ In CI, set `TESNA_TOKEN` instead.
 
 ## What `init` writes
 
-- `tesna.yaml` with your project key, so commands know where to look.
+- `tesna.yaml` with your project key, so commands know where to look, and the test command for the runner it finds
+  in `package.json` (Vitest, Jest, Playwright, Mocha, node:test or bun test). A test command that is already there
+  is kept.
 - A `## Tesna` section in `AGENTS.md` (and `CLAUDE.md` if your repo has one) telling your agent to read the story
   and its test cases before coding, and to draft new work in Tesna first.
 
 ## Prove
 
 `tesna prove` checks out the base branch and your commit in two temporary worktrees, copies the test files your
-branch added or changed into the base, and runs them in both. Each linked test case gets a verdict:
+branch added or changed into the base, and runs them in both. Each test case of the story gets a verdict:
 
 - **proven**: fails without your change, passes with it
 - **proves nothing**: passes even without your change
 - **fails**: fails on your commit
-- **no test ran** / **not automated yet**
+- **didn't run**: no test with its key ran
+- **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
+  after, and counts as OK
 
-Tests are matched to test cases by their test key, the same way CI results are. Without keys, `prove` takes the
-story keys from the branch name and the commit messages since the base. It exits `0` only when every automated
-test case is proven.
+Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
+may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
+`tesna story TES-12` lists the keys. Every test that carries the key counts, and a failing one decides. A key you
+typed by hand in Tesna that does not look like `tes-12.some-words` matches only a test named exactly that. Without
+story keys on the command line, `prove` takes them from the branch name and the commit messages since the base. It
+exits `0` only when every test case is proven or is a guard that still passes; a test case with no test counts as
+not proven.
 
-Add your test command to `tesna.yaml`, with `{files}` for the test files and `{junit}` for a JUnit report:
+Known limits: `prove` runs the test files your branch changed, so a test case whose test lives in a file the branch
+did not touch (a story split over several pull requests, for example) is reported as "didn't run". Test runners read
+file arguments as patterns, so a test file under a folder such as `app/[id]/` may not be picked up.
+
+The terminal shows the phase that is running, then the results grouped by story: one row per test case with
+its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
+commit shows the first lines of its failure message. The test runner's own output is hidden; add `--verbose`
+to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
+
+`init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
+JUnit report (Jest and Playwright get the report path through their own environment variables, and Jest needs the
+`jest-junit` package):
 
 ```yaml
 project: TES
@@ -68,6 +88,10 @@ on: pull_request
 jobs:
   prove:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -81,14 +105,93 @@ jobs:
 
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
-to the job summary. The step fails unless every automated test case is proven. Other inputs: `working-directory`
-(where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total`, `uploaded`, `commit`.
+to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
+`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
+have to be proven), `guards`, `uploaded`, `commit`.
+
+On a pull request the action also:
+
+- sets a commit status named `Tesna prove` on the head commit (success or failure, for example
+  `3 of 5 agreed tests proven · 1 proves nothing · 1 fails`) that links to the workflow run, so you can require it in
+  branch protection;
+- writes one pull request comment with the same table as the job summary, and updates that comment in place on
+  later runs instead of adding new ones.
+
+Both use the `github-token` input (default `${{ github.token }}`), which needs `statuses: write` and
+`pull-requests: write` as in the example above. Turn either off with `status: false` or `comment: false`. If the
+token lacks a permission (pull requests from forks only get a read-only token), the step prints a warning and
+carries on: posting to GitHub never changes whether the step passes.
 
 When every test case of a story is proven on a commit, Tesna moves the story to In QA, or to Done once that
 commit is merged into your default branch.
 
 In a monorepo, put `tesna.yaml` in the package; `prove` runs the test command there and matches test files
-relative to it.
+relative to it. Each package gets its own status (`Tesna prove (packages/web)`) and its own comment.
+
+## Check
+
+`tesna check [KEY...]` is the quick version of `prove`, meant to run while you or your agent work. It runs the test
+command from `tesna.yaml` once, in your working tree, on the test files changed since the base branch (committed,
+staged, unstaged and untracked ones, filtered by `tests:`) and on any test file that already carries one of the
+story's test keys, and writes the JUnit report to a temporary folder outside the repo. Without keys it uses the stories named in the branch and commits, like `prove`. Each test case is
+**passing**, **failing** or **no test yet**; the text output lists only the last two, then a summary and the next
+command. `--json` lists every case. It exits `0` only when every test case has a passing test, `1` otherwise, and
+`3` when Tesna is unreachable. A guard test case is checked like any other. It does not need a clean tree and it
+does not prove that a test failed before your change: that is what `prove` is for.
+
+## Use it inside your agent
+
+The point is that an agent cannot say "done" while the agreed tests do not pass. There are three ways in, from
+lightest to most automatic.
+
+**The skill.** `skills/tesna/SKILL.md` teaches an agent the whole loop: draft, wait for you to publish, `todo`,
+`start`, `story --json`, write the tests with the test key in the name, `link`, `check` while it works, commit,
+`prove` before the pull request, and never change a test to get green. It follows the open
+[Agent Skills](https://agentskills.io/specification) format, so the skills CLI installs it in agents that support
+skills:
+
+```sh
+npx skills add tesna-dev/cli
+```
+
+**The Claude Code plugin.** This repository is also a Claude Code plugin and a one-plugin marketplace. The plugin
+carries the same skill and a `Stop` hook that runs `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`:
+
+```sh
+claude plugin marketplace add tesna-dev/cli
+claude plugin install tesna@tesna
+```
+
+**`tesna init --hooks`.** For a repository that should always have the gate, whoever has the plugin or not,
+`tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the repository (it creates the
+file or merges into it, and does nothing the second time). Commit it so your team gets it. Without `--hooks`, `init`
+never touches that file.
+
+How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
+test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which keeps Claude Code working;
+the reason names each failing or missing test case by key and says to run `check` again. It lets Claude Code stop
+when:
+
+- `stop_hook_active` is `true` in its input, which means Claude Code is already continuing because of a stop hook,
+  so it never blocks twice in a row
+- its input is not a Stop event it knows (no `stop_hook_active: false`), so an agent with another hook format is
+  never held
+- there is no `tesna.yaml` (looked up to the git root; from the root of a monorepo it uses the packages that have
+  one), no story in the branch or commits, or nothing has changed since the base branch; these exit without calling
+  Tesna
+- Tesna is unreachable, you are not signed in, or anything else goes wrong
+
+A story key in a commit message that is not a story in Tesna is ignored.
+
+Which agents read it, as far as the official documentation says: Claude Code reads hooks from
+`.claude/settings.json` and a `Stop` hook that returns `decision: "block"` keeps it working
+([hooks](https://code.claude.com/docs/en/hooks), [settings](https://code.claude.com/docs/en/settings)). GitHub
+Copilot CLI documents that it also reads `.claude/settings.json` files in the repository, without saying how a
+`Stop` entry there is handled
+([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)), and Grok Build's
+documentation says the same, but it lists only `PreToolUse` and `UserPromptSubmit` as hooks that can block, so the
+gate does not hold there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
+contract and has not been run inside each of these agents; the skill and `check` work in any agent with a shell.
 
 ## License
 

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
+
+for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
 
 test("adds the Tesna section once, after existing content", () => {
   const once = withAgentsSection("# My repo\n\nRules.\n");
@@ -24,4 +32,271 @@ test("an unreachable Tesna exits with 3 so agents keep working", async () => {
   process.env.TESNA_TOKEN = "tsp_test";
   process.env.TESNA_URL = "http://127.0.0.1:9";
   await assert.rejects(run(["todo"]), (e: { code: number }) => e.code === EXIT.unreachable);
+});
+
+async function capture(fn: () => Promise<unknown>) {
+  const log = console.log;
+  let out = "";
+  console.log = (...args: unknown[]) => {
+    out += `${args.join(" ")}\n`;
+  };
+  try {
+    await fn();
+  } finally {
+    console.log = log;
+  }
+  return out;
+}
+
+async function fakeTesna(tools: Record<string, unknown> = {}) {
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const reply = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
+      if (req.url === "/api/v1/projects") return reply({ projects: [{ key: "TES", name: "Tesna" }] });
+      const name = JSON.parse(body).params.name;
+      reply({ result: { content: [{ type: "text", text: JSON.stringify(tools[name] ?? {}) }] } });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  process.env.TESNA_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.TESNA_TOKEN = "tsp_test";
+  return server;
+}
+
+async function inRepo(files: Record<string, string>, fn: (dir: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-cli-test-"));
+  const cwd = process.cwd();
+  process.env.XDG_CONFIG_HOME = join(dir, ".config");
+  for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+  process.chdir(dir);
+  try {
+    await fn(dir);
+  } finally {
+    process.chdir(cwd);
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+test("--version prints the installed version", async () => {
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal((await capture(() => run(["--version"]))).trim(), version);
+});
+
+test("the help text lists every option", async () => {
+  const help = await capture(() => run(["--help"]));
+  for (const option of ["--json", "--verbose", "--project", "--base", "--env", "--framework", "--hook", "--hooks", "--help", "--version"]) assert.match(help, new RegExp(option));
+});
+
+test("init writes the test command for the runner it finds and says what to do next", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }) }, async (dir) => {
+      const out = await capture(() => run(["init"]));
+      assert.equal(await readFile(join(dir, "tesna.yaml"), "utf8"), "project: TES\ntest: npx vitest run {files} --reporter=junit --outputFile={junit}\n");
+      assert.match(out, /Found Vitest\. tesna prove will run:\n {2}npx vitest run \{files\}/);
+      assert.match(out, /Next: tell your coding agent what to build[\s\S]*tesna todo/);
+      assert.match(await readFile(join(dir, "AGENTS.md"), "utf8"), /^## Tesna/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init keeps a test command that is already there", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo(
+      { "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }), "tesna.yaml": "project: OLD\ntest: make test\n" },
+      async (dir) => {
+        const out = await capture(() => run(["init"]));
+        assert.equal(await readFile(join(dir, "tesna.yaml"), "utf8"), "project: TES\ntest: make test\n");
+        assert.doesNotMatch(out, /Found|No test runner/);
+      },
+    );
+  } finally {
+    server.close();
+  }
+});
+
+test("init says what to add when it finds no runner", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({}, async (dir) => {
+      const out = await capture(() => run(["init"]));
+      assert.equal(await readFile(join(dir, "tesna.yaml"), "utf8"), "project: TES\n");
+      assert.match(out, /No test runner found[\s\S]*test: npx vitest run/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("story shows the key of every test case", async () => {
+  const server = await fakeTesna({
+    get_story_context: { key: "TES-12", title: "Pay with a gift card", status: "todo" },
+    get_story_test_cases: {
+      test_cases: [
+        { title: "Shows the balance", test_key: "tes-12.shows-the-balance", steps: [] },
+        { title: "Rejects an expired card", test_key: "tes-12.rejects-an-expired-card", steps: [] },
+      ],
+    },
+  });
+  try {
+    const out = await capture(() => run(["story", "TES-12"]));
+    assert.match(out, /1\. Shows the balance\n {3}Test key: tes-12\.shows-the-balance/);
+    assert.match(out, /2\. Rejects an expired card\n {3}Test key: tes-12\.rejects-an-expired-card/);
+  } finally {
+    server.close();
+  }
+});
+
+test("prove points to init when there is no test command", async () => {
+  await inRepo({ "tesna.yaml": "project: TES\n" }, async () => {
+    await assert.rejects(run(["prove"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /Run `tesna init` to detect it/.test(e.message));
+  });
+});
+
+async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string }[] }[]) => Promise<void>) {
+  const uploads: { results: { key: string; status: string; message?: string }[] }[] = [];
+  const server = createServer((req, res) => {
+    let sent = "";
+    req.on("data", (c) => (sent += c));
+    req.on("end", () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.method === "POST") {
+        uploads.push(JSON.parse(sent));
+        return res.end(JSON.stringify({ matched: uploads.at(-1)!.results.length }));
+      }
+      res.end(
+        JSON.stringify({
+          title: "Pay with a gift card",
+          test_cases: [
+            { title: "Covers part of the order", test_key: "tes-1.part" },
+            { title: "Totals keep two decimals", test_key: "tes-1.decimals", guard: true },
+            { title: "Rejects an expired card", test_key: "tes-1.expired" },
+            { title: "Pays in full", test_key: "tes-1.full" },
+            { title: "Keeps a zero total", test_key: "tes-1.zero" },
+          ],
+        }),
+      );
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  process.env.TESNA_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  process.env.TESNA_TOKEN = "tsp_test";
+  delete process.env.NODE_TEST_CONTEXT;
+  const test = `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { total } from "./shop.js";
+test("tes-1.part covers part of the order", () => assert.equal(total(50, 20), 30));
+test("tes-1.decimals keeps two decimals", () => assert.equal(total(10, 0), 10));
+test("tes-1.expired rejects an expired card", () => assert.equal(total(50, 20, true), "expired"));
+test("tes-1.full pays in full", () => assert.equal(total(10, 10), 1));
+test("tes-1.zero keeps a zero total", () => assert.equal(total(0, 0), 0));
+`;
+  const old = (lines: string) => `import assert from "node:assert/strict";
+import { test } from "node:test";
+import { total } from "./shop.js";
+test("keeps the total without a card", () => {
+${lines}});
+`;
+  try {
+    await inRepo({}, async (dir) => {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
+      await writeFile(join(dir, "package.json"), '{"type":"module"}');
+      await writeFile(join(dir, "tesna.yaml"), "project: TES\ntest: node --test --test-reporter=junit --test-reporter-destination={junit} {files}\n");
+      await writeFile(join(dir, "shop.js"), "export const total = (t, card) => t;\n");
+      await writeFile(join(dir, "old.test.js"), old("  assert.equal(total(10, 0), 10);\n  assert.equal(total(5, 0), 5);\n"));
+      git("init", "-q", "-b", "main");
+      git("add", "-A");
+      git("commit", "-q", "-m", "start");
+      git("checkout", "-q", "-b", "tes-1-gift-cards");
+      await writeFile(join(dir, "shop.js"), "export const total = (t, card, expired) => (expired ? 'expired' : t - card);\n");
+      await writeFile(join(dir, "shop.test.js"), test);
+      await writeFile(join(dir, "old.test.js"), old("  assert.equal(total(10, 0), 10);\n"));
+      git("add", "-A");
+      git("commit", "-q", "-m", "TES-1");
+      await fn(dir, uploads);
+    });
+  } finally {
+    server.close();
+  }
+}
+
+async function stderrOf(fn: () => Promise<unknown>) {
+  const write = process.stderr.write;
+  let out = "";
+  process.stderr.write = ((s: string) => ((out += s), true)) as typeof process.stderr.write;
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = write;
+  }
+  return out;
+}
+
+test("prove reports phases on stderr, groups results by story and hides the runner's output", async () => {
+  await provedRepo(async () => {
+    let code = 0;
+    let out = "";
+    const err = await stderrOf(async () => {
+      out = await capture(async () => (code = await run(["prove"])));
+    });
+    assert.equal(code, EXIT.failed);
+    assert.equal(err, "Setting up checkouts of the base commit and of yours\nWithout your change: running the tests (1 of 2)\nWith your change: running the tests (2 of 2)\n");
+    assert.match(out, /^tesna prove: TES-1 on [0-9a-f]{7}, base [0-9a-f]{7}\n\nTES-1 {2}Pay with a gift card\n/);
+    assert.match(out, /✓ proven +Covers part of the order +failed → passed/);
+    assert.match(out, /✓ guard: still passes +Totals keep two decimals +passed → passed/);
+    assert.match(out, /✓ proven +Rejects an expired card +failed → passed/);
+    assert.match(out, /✗ fails +Pays in full +failed → failed\n +Expected values to be strictly equal:\s*0 !== 1\n/);
+    assert.match(out, /✗ proves nothing +Keeps a zero total +passed → passed/);
+    assert.match(out, /Changed tests worth a look\n +! old\.test\.js[^\n]*\n +1 assertion removed, 0 added/);
+    assert.match(out, /2 of 4 agreed tests proven: failed before your change, pass with it\.\n1 guard still passes\.\n\nNext:\n/);
+    assert.match(out, /Results are recorded when this runs in CI/);
+    assert.doesNotMatch(out, /# tests|ok 1|TAP/);
+  });
+});
+
+test("prove --json keeps its shape and adds story titles", async () => {
+  await provedRepo(async () => {
+    let out = "";
+    const err = await stderrOf(async () => {
+      out = await capture(() => run(["prove", "--json"]));
+    });
+    assert.equal(err, "");
+    const result = JSON.parse(out);
+    assert.deepEqual(Object.keys(result), ["commit", "base", "stories", "ok", "verdicts", "flags"]);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.verdicts.map((v: { verdict: string }) => v.verdict), ["proven", "guard", "proven", "fails", "proves_nothing"]);
+    assert.equal(result.verdicts[0].story_title, "Pay with a gift card");
+    assert.deepEqual(result.flags, [{ kind: "assertions_removed", file: "old.test.js", detail: "1 assertion removed, 0 added" }]);
+  });
+});
+
+test("in CI, a test that proves nothing is uploaded as skipped, so it never counts as proof", async () => {
+  await provedRepo(async (_dir, uploads) => {
+    process.env.TESNA_TOKEN = "tsn_test";
+    process.env.GITHUB_OUTPUT = join(_dir, "outputs.txt");
+    try {
+      await stderrOf(() => capture(() => run(["prove", "--json"])));
+      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n$/);
+    } finally {
+      process.env.TESNA_TOKEN = "tsp_test";
+      delete process.env.GITHUB_OUTPUT;
+    }
+    assert.deepEqual(
+      uploads[0].results.map((r) => [r.key, r.status]),
+      [
+        ["tes-1.part", "passed"],
+        ["tes-1.decimals", "passed"],
+        ["tes-1.expired", "passed"],
+        ["tes-1.full", "failed"],
+        ["tes-1.zero", "skipped"],
+      ],
+    );
+    assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
+    assert.equal(uploads[0].results[1].message, undefined);
+  });
 });

@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { commentBody, marker, publish, statusDescription } from "../src/github.ts";
+
+const MARKER = marker();
+import type { Result, Verdict } from "../src/prove.ts";
+
+const v = (verdict: Verdict["verdict"], title = verdict as string): Verdict => ({ story: "TES-1", title, test_key: "k", verdict });
+const result = (verdicts: Verdict[], ok = false): Result => ({ commit: "abc1234def", stories: ["TES-1"], ok, verdicts });
+
+test("the status description says how many agreed tests are proven, in at most 140 characters", () => {
+  assert.equal(statusDescription(result([v("proven"), v("proven")])), "2 of 2 agreed tests proven: failed before, pass after");
+  assert.equal(
+    statusDescription(result([v("proven"), v("proven"), v("proven"), v("proves_nothing"), v("fails")])),
+    "3 of 5 agreed tests proven · 1 proves nothing · 1 fails",
+  );
+  assert.equal(statusDescription(result([v("proven"), v("guard")])), "1 of 1 agreed tests proven: failed before, pass after · 1 guard still passes");
+  const many = statusDescription(result(Array.from({ length: 300 }, (_, i) => v(["proves_nothing", "fails", "not_run", "no_baseline", "not_automated"][i % 5] as Verdict["verdict"]))));
+  assert.ok(many.length <= 140);
+});
+
+test("the comment carries the marker, the verdict table, the flags and a link", () => {
+  const body = commentBody({ ...result([v("proven")]), flags: [{ kind: "test deleted", file: "a.test.ts", detail: "gone" }] });
+  assert.ok(body.startsWith(MARKER));
+  assert.match(body, /\| ✅ \| TES-1 \| proven \| proven/);
+  assert.match(body, /Changed tests worth a look/);
+  assert.match(body, /\(https:\/\/tesna\.dev\)/);
+});
+
+type Call = { method: string; url: string; body: Record<string, unknown> };
+
+async function fakeGitHub(options: { existing?: { id: number; body: string }[]; status?: number } = {}) {
+  const calls: Call[] = [];
+  const server = createServer((req, res) => {
+    let raw = "";
+    req.on("data", (c) => (raw += c));
+    req.on("end", () => {
+      calls.push({ method: req.method ?? "", url: req.url ?? "", body: raw ? JSON.parse(raw) : {} });
+      if (options.status) return res.writeHead(options.status, { "content-type": "application/json" }).end(JSON.stringify({ message: "Resource not accessible by integration" }));
+      const reply = (code: number, data: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(data));
+      if (req.method === "GET") return reply(200, options.existing ?? []);
+      return reply(req.method === "POST" ? 201 : 200, { id: 99 });
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  return { calls, server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
+}
+
+async function withEnv(url: string, extra: Record<string, string>, fn: (env: NodeJS.ProcessEnv) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-gh-test-"));
+  const event = join(dir, "event.json");
+  await writeFile(event, JSON.stringify({ pull_request: { number: 7, head: { sha: "abc1234def" } } }));
+  try {
+    await fn({ GITHUB_API_URL: url, GITHUB_REPOSITORY: "acme/shop", TESNA_GITHUB_TOKEN: "ghs_test", GITHUB_EVENT_PATH: event, GITHUB_SERVER_URL: "https://github.com", GITHUB_RUN_ID: "555", ...extra });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+async function warnings(fn: () => Promise<void>) {
+  const write = process.stderr.write;
+  let out = "";
+  process.stderr.write = ((s: string) => ((out += s), true)) as typeof process.stderr.write;
+  try {
+    await fn();
+  } finally {
+    process.stderr.write = write;
+  }
+  return out;
+}
+
+test("sets the commit status on the head commit and creates the comment", async () => {
+  const gh = await fakeGitHub();
+  try {
+    await withEnv(gh.url, {}, (env) => publish(result([v("proven"), v("fails")]), env));
+    assert.deepEqual(gh.calls.map((c) => `${c.method} ${c.url}`), [
+      "POST /repos/acme/shop/statuses/abc1234def",
+      "GET /repos/acme/shop/issues/7/comments?per_page=100&page=1",
+      "POST /repos/acme/shop/issues/7/comments",
+    ]);
+    assert.deepEqual(gh.calls[0].body, {
+      state: "failure",
+      context: "Tesna prove",
+      description: "1 of 2 agreed tests proven · 1 fails",
+      target_url: "https://github.com/acme/shop/actions/runs/555",
+    });
+    assert.ok(String(gh.calls[2].body.body).startsWith(MARKER));
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("a passing run sets a success status", async () => {
+  const gh = await fakeGitHub();
+  try {
+    await withEnv(gh.url, {}, (env) => publish(result([v("proven")], true), env));
+    assert.equal(gh.calls[0].body.state, "success");
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("a later run updates its own comment in place", async () => {
+  const gh = await fakeGitHub({ existing: [{ id: 1, body: "someone else" }, { id: 42, body: `${MARKER}\nold` }] });
+  try {
+    await withEnv(gh.url, { TESNA_STATUS: "false" }, (env) => publish(result([v("proven")], true), env));
+    assert.deepEqual(gh.calls.map((c) => `${c.method} ${c.url}`), [
+      "GET /repos/acme/shop/issues/7/comments?per_page=100&page=1",
+      "PATCH /repos/acme/shop/issues/comments/42",
+    ]);
+    assert.match(String(gh.calls[1].body.body), /1 of 1 test cases proven/);
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("in a monorepo each package gets its own status and its own comment", async () => {
+  const gh = await fakeGitHub({ existing: [{ id: 42, body: `${MARKER}\nfrom the root package` }] });
+  try {
+    await withEnv(gh.url, {}, (env) => publish(result([v("proven")], true), env, "packages/web"));
+    assert.equal(gh.calls[0].body.context, "Tesna prove (packages/web)");
+    assert.equal(gh.calls[2].method, "POST");
+    assert.ok(String(gh.calls[2].body.body).startsWith("<!-- tesna-prove packages/web -->"));
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("status and comment can each be turned off, and nothing is posted outside a pull request", async () => {
+  const gh = await fakeGitHub();
+  try {
+    await withEnv(gh.url, { TESNA_STATUS: "false", TESNA_COMMENT: "false" }, (env) => publish(result([v("proven")]), env));
+    await withEnv(gh.url, { GITHUB_EVENT_PATH: "/nonexistent.json" }, (env) => publish(result([v("proven")]), env));
+    await withEnv(gh.url, { TESNA_GITHUB_TOKEN: "" }, (env) => publish(result([v("proven")]), env));
+    assert.equal(gh.calls.length, 0);
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("an API error only prints a warning that names the permission", async () => {
+  const gh = await fakeGitHub({ status: 403 });
+  try {
+    let out = "";
+    await withEnv(gh.url, {}, async (env) => {
+      out = await warnings(() => publish(result([v("proven")]), env));
+    });
+    assert.match(out, /tesna: couldn't set the commit status: POST \/repos\/acme\/shop\/statuses\/abc1234def answered 403: Resource not accessible by integration\. Give the job `statuses: write`/);
+    assert.match(out, /couldn't write the pull request comment.*`pull-requests: write`/);
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("an unreachable API only prints a warning", async () => {
+  const out = await withEnv("http://127.0.0.1:9", {}, async (env) => {
+    const text = await warnings(() => publish(result([v("proven")]), env));
+    assert.match(text, /couldn't set the commit status/);
+  });
+  assert.equal(out, undefined);
+});

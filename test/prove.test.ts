@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { frameworkOf, globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
+import { detectRunner, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -91,4 +91,138 @@ test("guesses the framework from the test command", () => {
   assert.equal(frameworkOf("npx vitest run {files} --reporter=junit --outputFile={junit}"), "Vitest");
   assert.equal(frameworkOf("node --test --test-reporter=junit {files}"), "node:test");
   assert.equal(frameworkOf("make check"), undefined);
+});
+
+test("a test is matched by the key anywhere in its name, never by a shorter key", () => {
+  const cases = [
+    { story: "TES-1", title: "Pay", test_key: "tes-1.pay" },
+    { story: "TES-1", title: "Pay twice", test_key: "tes-1.pay-twice" },
+    { story: "TES-12", title: "Shows the balance", test_key: "tes-12.shows-the-balance" },
+  ];
+  const before = new Map<string, Outcome>([
+    ["gift cards > tes-12.shows-the-balance shows the balance", "failed"],
+    ["tes-1.pay-twice", "failed"],
+  ]);
+  const after = new Map<string, Outcome>([
+    ["gift cards > tes-12.shows-the-balance shows the balance", "passed"],
+    ["tes-1.pay-twice", "passed"],
+  ]);
+  const verdicts = judge(cases, before, after);
+  assert.deepEqual(verdicts.map((v) => v.verdict), ["not_run", "proven", "proven"]);
+  assert.equal(mentions("Checkout: TES-1.PAY.", "tes-1.pay"), true);
+  assert.equal(mentions("xtes-1.pay", "tes-1.pay"), false);
+});
+
+test("one failing test among several that carry the key fails the test case", () => {
+  const cases = [{ story: "TES-2", title: "Refund", test_key: "tes-2.refund" }];
+  const after = new Map<string, Outcome>([
+    ["tes-2.refund full", "passed"],
+    ["tes-2.refund partial", "failed"],
+  ]);
+  assert.equal(judge(cases, new Map(), after)[0].verdict, "fails");
+});
+
+test("picks the runner from the test script first, then from what is installed", () => {
+  assert.equal(detectRunner({ scripts: { test: "vitest run" }, devDependencies: { vitest: "1", "@playwright/test": "1" } })?.name, "Vitest");
+  assert.equal(detectRunner({ devDependencies: { "@playwright/test": "1" } })?.test, "npx playwright test {files} --reporter=junit");
+  assert.equal(detectRunner({ scripts: { test: "node --test" } })?.name, "node:test");
+  assert.equal(detectRunner({ scripts: { test: "echo no tests" } }), undefined);
+  assert.equal(detectRunner({ devDependencies: { cypress: "1" } }), undefined);
+  assert.equal(detectRunner(null), undefined);
+});
+
+test("says when Jest needs jest-junit for its report", () => {
+  assert.equal(detectRunner({ devDependencies: { jest: "29" } })?.needs, "jest-junit");
+  assert.equal(detectRunner({ devDependencies: { jest: "29", "jest-junit": "16" } })?.needs, undefined);
+});
+
+test("keeps the first lines of each failure message, decoded and without colour codes", () => {
+  const xml = `<testsuite>
+    <testcase name="a.one" classname="s"><failure message="expected 1 &gt; 2&#10;at x:1" type="AssertionError"/></testcase>
+    <testcase name="a.two"><failure type="Error"><![CDATA[\u001b[31mboom\u001b[0m\n${Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n")}]]></failure></testcase>
+    <testcase name="a.three"><error message="crashed"/></testcase>
+    <testcase name="a.four"/>
+  </testsuite>`;
+  const failures = new Map<string, string>();
+  const results = parseJUnit(xml, failures);
+  assert.equal(failures.get("a.one"), "expected 1 > 2\nat x:1");
+  assert.equal(failures.get("s.a.one"), "expected 1 > 2\nat x:1");
+  assert.equal(failures.get("a.three"), "crashed");
+  assert.equal(failures.has("a.four"), false);
+  const long = failures.get("a.two")!.split("\n");
+  assert.equal(long.length, 12);
+  assert.equal(long[0], "boom");
+  assert.deepEqual([...parseJUnit(xml)], [...results]);
+});
+
+test("a failing test case carries the message of the test that failed", () => {
+  const cases = [
+    { story: "TES-2", title: "Refund", test_key: "tes-2.refund" },
+    { story: "TES-2", title: "Pay", test_key: "tes-2.pay" },
+  ];
+  const after = new Map<string, Outcome>([["gift > tes-2.refund full", "failed"], ["tes-2.pay", "failed"]]);
+  const failures = new Map([["gift > tes-2.refund full", "wrong total"]]);
+  const verdicts = withFailures(judge(cases, new Map(), after), failures);
+  assert.equal(verdicts[0].message, "wrong total");
+  assert.equal(verdicts[1].message, undefined);
+});
+
+test("a guard is OK and counted apart from the proven test cases", () => {
+  const v = (verdict: Verdict["verdict"]): Verdict => ({ story: "A-1", title: verdict, test_key: "k", verdict });
+  assert.equal(isOk(v("guard")), true);
+  assert.equal(isOk(v("proves_nothing")), false);
+  const t = tally([v("proven"), v("proven"), v("guard"), v("fails"), v("fails")]);
+  assert.deepEqual([t.proven, t.total, t.guard], [2, 4, "1 guard still passes"]);
+  assert.deepEqual(t.problems.map((p) => p.text), ["2 fail"]);
+  const md = summaryMarkdown({ commit: "abc1234def", stories: ["A-1"], verdicts: [v("proven"), v("guard")] });
+  assert.match(md, /1 of 1 test cases proven · 1 guard still passes/);
+  assert.match(md, /\| ✅ \| A-1 \| guard \| guard: still passes/);
+});
+
+test("changed-test flags get their own section, and only when there are some", () => {
+  const base = { commit: "abc1234def", stories: ["A-1"], verdicts: [] };
+  assert.doesNotMatch(summaryMarkdown({ ...base, flags: [] }), /worth a look/);
+  assert.doesNotMatch(summaryMarkdown(base), /worth a look/);
+  const md = summaryMarkdown({ ...base, flags: [{ kind: "assertion removed", file: "e2e/pay.spec.ts", detail: "2 expect() calls were deleted" }] });
+  assert.match(md, /#### Changed tests worth a look\n\n- `e2e\/pay\.spec\.ts`: 2 expect\(\) calls were deleted/);
+});
+
+test("a > inside a test name does not hide that test or the next one", () => {
+  const xml = `<testsuite name="s">
+    <testcase name="tes-1.a maps a -> b" time="1" classname="test"/>
+    <testcase name="tes-1.b total > 0" classname="test"><failure type="x" message="total > 0 expected">boom</failure></testcase>
+    <testcase name='tes-1.c single "quoted" > name'/>
+  </testsuite>`;
+  const failures = new Map<string, string>();
+  const r = parseJUnit(xml, failures);
+  assert.equal(r.get("tes-1.a maps a -> b"), "passed");
+  assert.equal(r.get("tes-1.b total > 0"), "failed");
+  assert.equal(failures.get("tes-1.b total > 0"), "total > 0 expected");
+  assert.equal(r.size, 5);
+});
+
+test("a test named exactly the key does not hide a failing test that also carries it", () => {
+  const cases = [{ story: "TES-1", title: "Pay", test_key: "tes-1.pay" }];
+  const after = new Map<string, Outcome>([
+    ["tes-1.pay", "passed"],
+    ["tes-1.pay with an expired card", "failed"],
+  ]);
+  assert.equal(judge(cases, new Map([["tes-1.pay", "failed"]]), after)[0].verdict, "fails");
+});
+
+test("a key followed by more key characters is another key, and a hand-set key matches by exact name only", () => {
+  assert.equal(mentions("tes-1.pay.declined shows an error", "tes-1.pay"), false);
+  assert.equal(mentions("tes-1.pay_later waits", "tes-1.pay"), false);
+  assert.equal(mentions("(tes-1.pay): pays", "tes-1.pay"), true);
+  const cases = [{ story: "TES-1", title: "Sign in", test_key: "login" }];
+  const verdict = (results: [string, Outcome][]) => judge(cases, new Map([["login", "failed"]]), new Map(results))[0].verdict;
+  assert.equal(verdict([["login", "passed"], ["admin login is rejected", "failed"]]), "proven");
+  assert.equal(verdict([["login page renders", "passed"]]), "not_run");
+});
+
+test("the runner named first in the test script wins, and a unit runner wins when the script names none", () => {
+  const both = { vitest: "3", "@playwright/test": "1" };
+  assert.equal(detectRunner({ scripts: { test: "vitest run && playwright test" }, devDependencies: both })?.name, "Vitest");
+  assert.equal(detectRunner({ scripts: { test: "playwright test && vitest run" }, devDependencies: both })?.name, "Playwright");
+  assert.equal(detectRunner({ scripts: { test: "turbo run test" }, devDependencies: both })?.name, "Vitest");
 });
