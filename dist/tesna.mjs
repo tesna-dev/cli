@@ -420,8 +420,8 @@ async function browserLogin() {
 Sign in to Tesna in your browser:
   ${s.verification_url}
 
-Check that it shows the code ${s.user_code}, pick the workspace and approve.
-Waiting…
+Enter this code there:  ${s.user_code}
+then pick the workspace and approve. Waiting…
 `);
   openBrowser(s.verification_url);
   const deadline = Date.now() + s.expires_in * 1000;

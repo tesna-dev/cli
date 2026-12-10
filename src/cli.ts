@@ -204,7 +204,7 @@ async function browserLogin() {
   const started = await post("/api/v1/cli/login", { client: `${hostname().replace(/\.local$/, "")} · tesna CLI` });
   if (!started.ok) throw new CliError(`Tesna couldn't start a sign-in (${started.status}).`, EXIT.failed);
   const s = (await started.json()) as { device_code: string; user_code: string; verification_url: string; interval: number; expires_in: number };
-  process.stderr.write(`\nSign in to Tesna in your browser:\n  ${s.verification_url}\n\nCheck that it shows the code ${s.user_code}, pick the workspace and approve.\nWaiting…\n`);
+  process.stderr.write(`\nSign in to Tesna in your browser:\n  ${s.verification_url}\n\nEnter this code there:  ${s.user_code}\nthen pick the workspace and approve. Waiting…\n`);
   openBrowser(s.verification_url);
   const deadline = Date.now() + s.expires_in * 1000;
   while (Date.now() < deadline) {
