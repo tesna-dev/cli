@@ -21,8 +21,9 @@ Every command takes `--json`. Exit codes: `0` ok, `1` failed, `2` wrong usage, `
 
 ## Sign in
 
-Create an agent token in Tesna under **Settings › Agents** ("Can update progress"), then run `npx @tesna-dev/cli init` and
-paste it. It's saved to `~/.config/tesna/config.json` (readable only by you), together with `TESNA_URL` if you set one.
+`npx @tesna-dev/cli init` (or `tesna login`) opens your browser. Check the code matches the one in your terminal, pick
+the workspace and approve; the CLI gets its own token and goes on. It works from agents and remote machines too: open
+the link it prints anywhere you're signed in to Tesna. To use a token you already have: `tesna login tsp_…`. It's saved to `~/.config/tesna/config.json` (readable only by you), together with `TESNA_URL` if you set one.
 In CI, set `TESNA_TOKEN` instead.
 
 ## What `init` writes

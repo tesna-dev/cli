@@ -1,7 +1,7 @@
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown } from "./prove.ts";
@@ -17,7 +17,7 @@ Usage: tesna <command> [options]
 
 Commands:
   init                 Sign in, pick the project, write tesna.yaml and add a Tesna section to AGENTS.md
-  login [token]        Save an agent token (create one in Tesna under Settings > Agents)
+  login [token]        Sign in through your browser (or save an agent token you already have)
   todo                 Stories in To Do, ready to work on
   story <KEY>          A story with its acceptance criteria and test cases
   start <KEY>          Claim a To Do story and move it to In Progress
@@ -103,7 +103,14 @@ async function request(path: string, init: RequestInit = {}) {
   } catch {
     throw new CliError(`Can't reach Tesna at ${url}. Keep working; try again later.`, EXIT.unreachable);
   }
-  if (res.status === 401) throw new CliError("This token is invalid or was revoked. Run `tesna login` with a new one.", EXIT.usage);
+  if (res.status === 401) {
+    throw new CliError(
+      process.env.TESNA_TOKEN
+        ? "Tesna rejected the TESNA_TOKEN key: it's invalid, revoked or from another Tesna. Create a new one in Settings > API keys (CI) or Settings > Agents."
+        : "Your saved sign-in was revoked. Run `tesna login` again.",
+      EXIT.usage,
+    );
+  }
   if (res.status >= 500) throw new CliError(`Tesna answered ${res.status}. Keep working; try again later.`, EXIT.unreachable);
   return res;
 }
@@ -171,9 +178,52 @@ async function ask(question: string) {
   }
 }
 
+function openBrowser(url: string) {
+  if (process.env.CI) return;
+  const [cmd, args] =
+    process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
+  try {
+    spawn(cmd as string, args as string[], { stdio: "ignore", detached: true }).on("error", () => {}).unref();
+  } catch {}
+}
+
+async function browserLogin() {
+  const { url } = await settings();
+  const post = async (path: string, body: unknown) => {
+    try {
+      return await fetch(`${url}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new CliError(`Can't reach Tesna at ${url}. Try again later.`, EXIT.unreachable);
+    }
+  };
+  const started = await post("/api/v1/cli/login", { client: `${hostname().replace(/\.local$/, "")} · tesna CLI` });
+  if (!started.ok) throw new CliError(`Tesna couldn't start a sign-in (${started.status}).`, EXIT.failed);
+  const s = (await started.json()) as { device_code: string; user_code: string; verification_url: string; interval: number; expires_in: number };
+  process.stderr.write(`\nSign in to Tesna in your browser:\n  ${s.verification_url}\n\nCheck that it shows the code ${s.user_code}, pick the workspace and approve.\nWaiting…\n`);
+  openBrowser(s.verification_url);
+  const deadline = Date.now() + s.expires_in * 1000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, Math.max(1, s.interval) * 1000));
+    const res = await post("/api/v1/cli/login/token", { device_code: s.device_code });
+    if (res.status === 202) continue;
+    const body = (await res.json().catch(() => ({}))) as { token?: string; workspace?: { name: string }; error?: string };
+    if (res.ok && body.token) {
+      process.stderr.write(`Signed in to ${body.workspace?.name ?? "Tesna"}.\n`);
+      return body.token;
+    }
+    throw new CliError(body.error ?? `Sign-in failed (${res.status}).`, EXIT.failed);
+  }
+  throw new CliError("The sign-in link expired. Run the command again.", EXIT.failed);
+}
+
 async function login(token: string | undefined) {
   const { url } = await settings();
-  const value = token || (await ask(`Create a token at ${url} (Settings > Agents, "Can update progress"), then paste it: `));
+  const value = token || (await browserLogin());
   if (!value.startsWith("tsp_")) throw new CliError("That isn't an agent token. They start with tsp_.", EXIT.usage);
   await saveConfig({ ...(await readConfig()), token: value, ...(process.env.TESNA_URL && { url }) });
   process.env.TESNA_TOKEN = value;
