@@ -237,3 +237,16 @@ export function summaryMarkdown(r: { commit: string; stories: string[]; uploaded
     "",
   ].join("\n");
 }
+
+const FRAMEWORKS = [
+  ["playwright", "Playwright"],
+  ["cypress", "Cypress"],
+  ["vitest", "Vitest"],
+  ["jest", "Jest"],
+  ["mocha", "Mocha"],
+  ["pytest", "pytest"],
+  ["node --test", "node:test"],
+  ["bun test", "bun test"],
+] as const;
+
+export const frameworkOf = (command: string) => FRAMEWORKS.find(([word]) => command.includes(word))?.[1];

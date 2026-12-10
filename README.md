@@ -13,6 +13,7 @@ npx @tesna-dev/cli todo          # stories ready to work on
 npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
 npx @tesna-dev/cli start TES-12  # claim it
 npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a review link
+npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 

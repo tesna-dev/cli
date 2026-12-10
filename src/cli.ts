@@ -1,10 +1,11 @@
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { type Case, DEFAULT_TESTS, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, frameworkOf, globToRegex, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown } from "./prove.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
@@ -21,6 +22,8 @@ Commands:
   todo                 Stories in To Do, ready to work on
   story <KEY>          A story with its acceptance criteria and test cases
   start <KEY>          Claim a To Do story and move it to In Progress
+  link <TEST_KEY> <file>
+                       Link an automated test file to its test case, marking it Automated
   draft <file|->       Send a drafted breakdown (JSON, see draft --help) and get its review link
   prove [KEY...]       Run the linked tests before and after this branch's change. Each must fail
                        before and pass after. Without keys, proves the stories named in the branch
@@ -30,6 +33,7 @@ Options:
   --json               Machine-readable output
   --base <ref>         Branch to compare against in prove (default origin/main)
   --env <name>         Environment for uploaded results (default from tesna.yaml, else Web)
+  --framework <name>   Test framework for link (default guessed from tesna.yaml's test command)
   --help               Show help
 
 Environment:
@@ -149,7 +153,7 @@ Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`np
 
 - Before coding a story, read it with \`npx @tesna-dev/cli story <KEY> --json\` and build until its test cases pass.
 - Claim it first with \`npx @tesna-dev/cli start <KEY>\`.
-- Write an automated test for each test case, named with its test key, and link it in Tesna.
+- Write an automated test for each test case, named with its test key, and link it with \`npx @tesna-dev/cli link <TEST_KEY> <file>\`.
 - Before opening a pull request, run \`npx @tesna-dev/cli prove <KEY>\` and keep going until every test case is proven: it must fail without your change and pass with it.
 - When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx @tesna-dev/cli draft\` (see \`npx @tesna-dev/cli draft --help\`) and give me the review link before writing code.
 - Never change or delete a test case to get green; propose the change in Tesna instead.
@@ -308,6 +312,7 @@ export async function run(argv: string[]): Promise<number> {
       project: { type: "string" },
       base: { type: "string" },
       env: { type: "string" },
+      framework: { type: "string" },
     },
   });
   const [command, arg] = positionals;
@@ -353,6 +358,17 @@ export async function run(argv: string[]): Promise<number> {
       if (!arg) throw new CliError("Usage: tesna start <KEY>", EXIT.usage);
       const res = await callTool("start_story", { story_key: arg });
       out(res, () => console.log(String(res.message ?? `Started ${arg}.`)));
+      return EXIT.ok;
+    }
+    case "link": {
+      const file = positionals[2];
+      if (!arg || !file) throw new CliError("Usage: tesna link <TEST_KEY> <file> [--framework <name>]", EXIT.usage);
+      if (!existsSync(file)) throw new CliError(`No file ${file}`, EXIT.usage);
+      const framework = values.framework ?? frameworkOf((await findConfig()).config.test ?? "");
+      if (!framework) throw new CliError("Can't tell the test framework: pass --framework, e.g. --framework Playwright", EXIT.usage);
+      const path = relative(gitRoot() ?? process.cwd(), resolve(file)).split(sep).join("/");
+      const res = await callTool("link_automation", { test_key: arg, file_path: path, framework });
+      out(res, () => console.log(String(res.message ?? `Linked ${arg} to ${path}.`)));
       return EXIT.ok;
     }
     case "draft": {

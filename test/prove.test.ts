@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
+import { frameworkOf, globToRegex, judge, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, testCommand } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -84,4 +84,11 @@ test("the CI summary lists every test case with its verdict", () => {
   assert.match(md, /\| ✅ \| CHE-1 \| Covers \\\| part \| proven/);
   assert.match(md, /\| ❌ \| CHE-1 \| Always green \| proves nothing/);
   assert.match(md, /Uploaded 2 results/);
+});
+
+test("guesses the framework from the test command", () => {
+  assert.equal(frameworkOf("npx playwright test {files} --reporter=junit"), "Playwright");
+  assert.equal(frameworkOf("npx vitest run {files} --reporter=junit --outputFile={junit}"), "Vitest");
+  assert.equal(frameworkOf("node --test --test-reporter=junit {files}"), "node:test");
+  assert.equal(frameworkOf("make check"), undefined);
 });
