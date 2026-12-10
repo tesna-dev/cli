@@ -77,7 +77,7 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
   }
   if (r.flags?.length) {
     lines.push("", paint("Changed tests worth a look", 1));
-    for (const f of r.flags) lines.push(`  ! ${f.file} (${f.kind})`, paint(`      ${clip(f.detail, width - 6)}`, 2));
+    for (const f of r.flags) lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
   }
   lines.push("", `${t.proven} of ${t.total} agreed tests proven: failed before your change, pass with it.${t.guard && `\n${t.guard}.`}`);
   if (t.problems.length) lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));

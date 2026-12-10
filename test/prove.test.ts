@@ -184,5 +184,5 @@ test("changed-test flags get their own section, and only when there are some", (
   assert.doesNotMatch(summaryMarkdown({ ...base, flags: [] }), /worth a look/);
   assert.doesNotMatch(summaryMarkdown(base), /worth a look/);
   const md = summaryMarkdown({ ...base, flags: [{ kind: "assertion removed", file: "e2e/pay.spec.ts", detail: "2 expect() calls were deleted" }] });
-  assert.match(md, /#### Changed tests worth a look\n\n- `e2e\/pay\.spec\.ts` \(assertion removed\): 2 expect\(\) calls were deleted/);
+  assert.match(md, /#### Changed tests worth a look\n\n- `e2e\/pay\.spec\.ts`: 2 expect\(\) calls were deleted/);
 });

@@ -69,7 +69,7 @@ test("a mixed run groups by story, shows the failure and says what to do next, w
       "  · not automated        Receipt shows the card",
       "",
       "Changed tests worth a look",
-      "  ! e2e/pay.spec.ts (assertion removed)",
+      "  ! e2e/pay.spec.ts",
       "      2 expect() calls were deleted from an existing test",
       "",
       "1 of 4 agreed tests proven: failed before your change, pass with it.",
