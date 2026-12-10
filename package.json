@@ -1,6 +1,6 @@
 {
-  "name": "@tesna/cli",
-  "version": "0.2.1",
+  "name": "@tesna-dev/cli",
+  "version": "0.2.2",
   "description": "Stories and their approved test cases, from your terminal and your coding agent",
   "license": "MIT",
   "type": "module",

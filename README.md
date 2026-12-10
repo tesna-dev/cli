@@ -1,4 +1,4 @@
-# @tesna/cli
+# @tesna-dev/cli
 
 Stories and their approved test cases, from your terminal and your coding agent.
 
@@ -6,14 +6,14 @@ Stories and their approved test cases, from your terminal and your coding agent.
 coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI work with them.
 
 ```sh
-npm install -g @tesna/cli   # or use npx @tesna/cli <command>
+npm install -g @tesna-dev/cli   # or use npx @tesna-dev/cli <command>
 
-npx @tesna/cli init          # sign in, pick the project, write tesna.yaml, add a Tesna section to AGENTS.md
-npx @tesna/cli todo          # stories ready to work on
-npx @tesna/cli story TES-12  # the story, its acceptance criteria and test cases
-npx @tesna/cli start TES-12  # claim it
-npx @tesna/cli draft spec.json   # send a drafted breakdown; you get a review link
-npx @tesna/cli prove TES-12  # each linked test must fail before your change and pass after it
+npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml, add a Tesna section to AGENTS.md
+npx @tesna-dev/cli todo          # stories ready to work on
+npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
+npx @tesna-dev/cli start TES-12  # claim it
+npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a review link
+npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 
 Every command takes `--json`. Exit codes: `0` ok, `1` failed, `2` wrong usage, `3` Tesna unreachable
@@ -21,7 +21,7 @@ Every command takes `--json`. Exit codes: `0` ok, `1` failed, `2` wrong usage, `
 
 ## Sign in
 
-Create an agent token in Tesna under **Settings › Agents** ("Can update progress"), then run `npx @tesna/cli init` and
+Create an agent token in Tesna under **Settings › Agents** ("Can update progress"), then run `npx @tesna-dev/cli init` and
 paste it. It's saved to `~/.config/tesna/config.json` (readable only by you), together with `TESNA_URL` if you set one.
 In CI, set `TESNA_TOKEN` instead.
 
