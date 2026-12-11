@@ -96,6 +96,15 @@ test("without a lockfile the install does not write one, so the tree stays clean
   });
 });
 
+test("without any lockfile the package that has tesna.yaml is installed, unless the root is a workspace", async () => {
+  await inDir({ "package.json": "{}", "apps/web/package.json": "{}" }, (dir) => {
+    assert.match(workflow(dir, "apps/web", ""), /node-version: 22\n {6}- run: npm install --no-package-lock\n {8}working-directory: apps\/web\n {6}- uses: tesna-dev/);
+  });
+  await inDir({ "package.json": '{"workspaces":["apps/*"]}', "apps/web/package.json": "{}" }, (dir) => {
+    assert.match(workflow(dir, "apps/web", ""), /node-version: 22\n {6}- run: npm install --no-package-lock\n {6}- uses: tesna-dev/);
+  });
+});
+
 test("e2e gets Node 24, and its browsers only when its web engine is a dependency", async () => {
   const test = "npx e2e run {files} --reporter junit --retries 0 --output .e2e";
   await inDir({ "package.json": E2E, "package-lock.json": "{}" }, (dir) => {
@@ -142,6 +151,16 @@ test("a run step proves the folder its job or its own cd puts it in", async () =
   });
   await inDir({ ".github/workflows/ci.yml": "jobs:\n  prove:\n    steps:\n      - run: cd apps/api && npx @tesna-dev/cli prove\n" }, (dir) => {
     assert.equal(tesnaWorkflow(dir, "apps/api"), ".github/workflows/ci.yml");
+    assert.equal(tesnaWorkflow(dir), undefined);
+  });
+  const other = "jobs:\n  web:\n    defaults:\n      run:\n        working-directory: apps/web\n    steps:\n      - run: npm test\n  prove:\n    steps:\n      - run: npx @tesna-dev/cli prove\n";
+  await inDir({ ".github/workflows/ci.yml": other }, (dir) => {
+    assert.equal(tesnaWorkflow(dir), ".github/workflows/ci.yml");
+    assert.equal(tesnaWorkflow(dir, "apps/web"), undefined);
+  });
+  const all = "defaults:\n  run:\n    working-directory: apps/web\njobs:\n  prove:\n    steps:\n      - run: npx @tesna-dev/cli prove\n";
+  await inDir({ ".github/workflows/ci.yml": all }, (dir) => {
+    assert.equal(tesnaWorkflow(dir, "apps/web"), ".github/workflows/ci.yml");
     assert.equal(tesnaWorkflow(dir), undefined);
   });
   const two = `jobs:\n  prove:\n    steps:\n${STEP()}  deploy:\n    defaults:\n      run:\n        working-directory: apps/web\n    steps:\n      - run: make deploy\n`;

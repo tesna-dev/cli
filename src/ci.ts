@@ -38,26 +38,42 @@ function manager(root: string, dir: string) {
 const yaml = (value: string) => (/^[\w./-]+$/.test(value) ? value : JSON.stringify(value));
 const folder = (value: string) => value.trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/^\.$/, "");
 
+const DEFAULT_DIR = /^\s*defaults:\s*\n\s*run:\s*\n(?:\s*shell:.*\n)?\s*working-directory:\s*["']?([^"'\n#]+)/m;
+
 function provedFolders(text: string) {
   const lines = text.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#"));
-  const defaults = lines.join("\n").match(/^\s*defaults:\s*\n\s*run:\s*\n(?:\s*shell:.*\n)?\s*working-directory:\s*["']?([^"'\n#]+)/m)?.[1];
-  const steps: string[] = [];
-  let indent = -1;
-  for (const line of lines) {
+  const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  const top = lines.slice(0, Math.max(start, 0)).join("\n");
+  const body = start < 0 ? lines : lines.slice(start + 1);
+  const jobIndent = body.length ? body[0].search(/\S/) : 0;
+  const jobs: string[][] = [];
+  for (const line of body) {
     const at = line.search(/\S/);
-    if (/^\s*- /.test(line)) {
-      steps.push(line);
-      indent = at;
-    } else if (indent >= 0 && at > indent) steps[steps.length - 1] += `\n${line}`;
-    else indent = -1;
+    if (start >= 0 && at < jobIndent) break;
+    if (at === jobIndent || !jobs.length) jobs.push([line]);
+    else jobs[jobs.length - 1].push(line);
   }
-  return steps.flatMap((step) => {
-    const action = /uses:\s*["']?tesna-dev\/cli@/.test(step);
-    if (!action && !/@tesna-dev\/cli\S*\s+prove\b/.test(step)) return [];
-    const own = step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1];
-    if (own !== undefined) return [folder(own)];
-    if (action) return [""];
-    return [folder(step.match(/\bcd\s+["']?([^\s"'&;]+)/)?.[1] ?? defaults ?? "")];
+  const workflowDefault = top.match(DEFAULT_DIR)?.[1];
+  return jobs.flatMap((job) => {
+    const defaults = job.join("\n").match(DEFAULT_DIR)?.[1] ?? workflowDefault;
+    const steps: string[] = [];
+    let indent = -1;
+    for (const line of job) {
+      const at = line.search(/\S/);
+      if (/^\s*- /.test(line)) {
+        steps.push(line);
+        indent = at;
+      } else if (indent >= 0 && at > indent) steps[steps.length - 1] += `\n${line}`;
+      else indent = -1;
+    }
+    return steps.flatMap((step) => {
+      const action = /uses:\s*["']?tesna-dev\/cli@/.test(step);
+      if (!action && !/@tesna-dev\/cli\S*\s+prove\b/.test(step)) return [];
+      const own = step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1];
+      if (own !== undefined) return [folder(own)];
+      if (action) return [""];
+      return [folder(step.match(/\bcd\s+["']?([^\s"'&;]+)/)?.[1] ?? defaults ?? "")];
+    });
   });
 }
 
@@ -79,7 +95,10 @@ export function workflowPath(root: string, sub: string) {
 export function workflow(root: string, sub: string, test: string) {
   const dirs = [...new Set(["", sub])];
   const locked = dirs.filter((d) => manager(root, d)?.lock);
-  const installs = (locked.length ? locked : dirs.filter((d) => manager(root, d)).slice(0, 1)).map((d) => ({ dir: d, pm: manager(root, d)! }));
+  const workspaces = /"workspaces"\s*:/.test(read(join(root, "package.json"))) || existsSync(join(root, "pnpm-workspace.yaml"));
+  const bare = dirs.filter((d) => manager(root, d));
+  const unlocked = workspaces || !bare.includes(sub) ? bare.slice(0, 1) : [sub];
+  const installs = (locked.length ? locked : unlocked).map((d) => ({ dir: d, pm: manager(root, d)! }));
   const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join(root, sub)) });
   const inDir = (d: string, indent = "        ") => (d ? [`${indent}working-directory: ${yaml(d)}`] : []);
   const setup = [...new Set(installs.map((i) => i.pm.setup.join("\n")).filter(Boolean))].flatMap((block) => block.split("\n"));
