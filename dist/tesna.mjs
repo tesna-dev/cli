@@ -96,6 +96,7 @@ function failureText(body) {
 `).slice(0, 12).join(`
 `);
 }
+var UNREACHABLE = /\bERR_CONNECTION_REFUSED\b|\bECONNREFUSED\b/;
 function parseJUnit(xml, failures, errorMeans = "errored") {
   const results = new Map;
   const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
@@ -103,7 +104,8 @@ function parseJUnit(xml, failures, errorMeans = "errored") {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? errorMeans : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const error = /<error\b/.test(body) ? UNREACHABLE.test(body) ? "errored" : errorMeans : undefined;
+    const outcome = /<failure\b/.test(body) ? "failed" : error ?? (/<skipped\b/.test(body) ? "skipped" : "passed");
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
@@ -264,7 +266,7 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
   });
   for (const path of e2e ? [junit, e2e] : [junit]) {
     try {
-      return parseJUnit(await readFile(path, "utf8"), failures, frameworkOf(template) ? "errored" : "failed");
+      return parseJUnit(await readFile(path, "utf8"), failures, errorMeans(template));
     } catch {}
   }
   return new Map;
@@ -366,24 +368,27 @@ function summaryMarkdown(r) {
 `);
 }
 var RUNNERS = [
-  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}" },
-  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
-  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
+  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
+  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
+  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
   {
     word: "e2e run",
-    at: /(?:^|&&\s*|\|\|\s*|;\s*|\b(?:npx|bunx|exec|dlx|yarn)\s+)e2e run\b/,
+    at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e run\b/,
     name: "e2e",
     dep: "e2e",
-    test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e"
+    test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
+    errorIsNoRun: true,
+    ignore: ".e2e/"
   },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
-  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
-  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" }
+  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
+  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true }
 ];
 var where = (r, command) => r.at ? command.search(r.at) : command.indexOf(r.word);
 var frameworkOf = (command) => RUNNERS.find((r) => where(r, command) >= 0)?.name;
+var errorMeans = (command) => RUNNERS.find((r) => where(r, command) >= 0)?.errorIsNoRun ? "errored" : "failed";
 function detectRunner(pkg) {
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const script = pkg?.scripts?.test ?? "";
@@ -391,7 +396,7 @@ function detectRunner(pkg) {
   const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
   if (!runner?.test)
     return;
-  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined };
+  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined, ignore: runner.ignore };
 }
 var TEST_EXAMPLES = RUNNERS.filter((r) => r.word === "vitest" || r.word === "node --test").map((r) => `  test: ${r.test}`).join(`
 `);
@@ -1046,6 +1051,7 @@ test: ${runner.test}
 ` : yaml);
   if (process.env.TESNA_URL)
     await saveConfig({ ...await readConfig(), url: (await settings()).url });
+  const ignored = runner?.ignore ? await ignore(runner.ignore) : undefined;
   const files = ["AGENTS.md"];
   if (await readText("CLAUDE.md") !== null)
     files.push("CLAUDE.md");
@@ -1061,7 +1067,25 @@ test: ${runner.test}
     }
     hookFile = { file: relative(process.cwd(), path).split(sep).join("/"), added: next !== null };
   }
-  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...hookFile?.added ? [hookFile.file] : []], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...ignored ? [ignored] : [], ...hookFile?.added ? [hookFile.file] : []], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+}
+async function ignore(folder) {
+  const report = e2eReport(process.cwd());
+  const dir = report ? dirname3(dirname3(report)) : process.cwd();
+  try {
+    await git(["check-ignore", "-q", join3(folder, "junit.xml")], dir);
+    return;
+  } catch (e) {
+    if (e.code !== 1)
+      return;
+  }
+  const file = join3(dir, ".gitignore");
+  const text = await readText(file) ?? "";
+  await writeFile2(file, `${text}${text && !text.endsWith(`
+`) ? `
+` : ""}${folder}
+`);
+  return relative(process.cwd(), file).split(sep).join("/");
 }
 function printInit(res) {
   console.log(`Project ${res.project}. Wrote ${res.wrote.join(", ")}.`);

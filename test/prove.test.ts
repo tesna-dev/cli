@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { detectRunner, errorMeans, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -197,7 +197,34 @@ test("detects e2e by its dependency or its own command, not by the word in a scr
     assert.equal(frameworkOf(script), undefined, script);
   }
   assert.equal(frameworkOf("npx e2e run {files} --reporter junit --retries 0 --output .e2e"), "e2e");
-  assert.equal(frameworkOf("pnpm exec e2e run {files}"), "e2e");
+  for (const command of ["pnpm exec e2e run {files}", "pnpm e2e run {files}", "npx -y e2e run", "npm exec -- e2e run", "bun x e2e run", "./node_modules/.bin/e2e run", "CI=1 e2e run", "vitest run && e2e run"]) {
+    assert.equal(frameworkOf(command.replace("vitest run && ", "")), "e2e", command);
+  }
+  for (const command of ["npm -w e2e run test", "yarn --cwd packages/e2e run test", "npm run test:e2e run"]) assert.equal(frameworkOf(command), undefined, command);
+});
+
+test("an error means the test couldn't run only where the runner says so", () => {
+  for (const command of ["npx vitest run {files}", "npx jest {files}", "npx mocha {files}", "node --test {files}", "bun test {files}", "npx e2e run {files}"]) {
+    assert.equal(errorMeans(command), "errored", command);
+  }
+  for (const command of ["npx playwright test {files} --reporter=junit", "python -m pytest --junitxml={junit} {files}", "npx cypress run", "vendor/bin/phpunit --log-junit {junit} {files}"]) {
+    assert.equal(errorMeans(command), "failed", command);
+  }
+});
+
+test("Playwright: a thrown error or a timed-out action fails first, an app that doesn't answer does not", () => {
+  const xml = `<testsuite>
+    <testcase name="che-1.redeem clicks the button"><error message="locator.click: Timeout 500ms exceeded." type="TimeoutError"/></testcase>
+    <testcase name="che-1.total throws"><error message="o.missing is not a function" type="TypeError"/></testcase>
+    <testcase name="che-1.opens the page"><error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/></testcase>
+  </testsuite>`;
+  const before = parseJUnit(xml, undefined, errorMeans("npx playwright test {files} --reporter=junit"));
+  const after = parseJUnit(xml.replace(/<error[^>]*\/>/g, ""));
+  const c = (key: string) => ({ story: "CHE-1", title: key, test_key: key });
+  assert.deepEqual(
+    judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens")], before, after).map((v) => [v.verdict, v.before]),
+    [["proven", "failed"], ["proven", "failed"], ["no_baseline", "errored"]],
+  );
 });
 
 test("with a test command Tesna doesn't know, an error counts as a failure", () => {

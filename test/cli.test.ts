@@ -104,6 +104,24 @@ test("init writes the test command for the runner it finds and says what to do n
   }
 });
 
+test("init for e2e keeps its results folder out of git, once", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { e2e: "0.26.1" } }), ".gitignore": "node_modules/" }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init"]));
+      assert.match(await readFile(join(dir, "tesna.yaml"), "utf8"), /test: npx e2e run \{files\} --reporter junit --retries 0 --output \.e2e\n/);
+      assert.equal(await readFile(join(dir, ".gitignore"), "utf8"), "node_modules/\n.e2e/\n");
+      assert.match(out, /Wrote tesna\.yaml, AGENTS\.md, \.gitignore\./);
+      await rm(join(dir, "tesna.yaml"));
+      await capture(() => run(["init"]));
+      assert.equal(await readFile(join(dir, ".gitignore"), "utf8"), "node_modules/\n.e2e/\n");
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test("init keeps a test command that is already there", async () => {
   const server = await fakeTesna();
   try {

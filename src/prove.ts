@@ -46,6 +46,8 @@ function failureText(body: string) {
   return text.replace(/\x1b\[[0-9;]*m/g, "").split("\n").slice(0, 12).join("\n");
 }
 
+const UNREACHABLE = /\bERR_CONNECTION_REFUSED\b|\bECONNREFUSED\b/;
+
 export function parseJUnit(xml: string, failures?: Map<string, string>, errorMeans: "errored" | "failed" = "errored") {
   const results = new Map<string, Outcome>();
   const attr = (tag: string, name: string) =>
@@ -54,7 +56,8 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, errorMea
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const outcome: Outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? errorMeans : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const error = /<error\b/.test(body) ? (UNREACHABLE.test(body) ? "errored" : errorMeans) : undefined;
+    const outcome: Outcome = /<failure\b/.test(body) ? "failed" : (error ?? (/<skipped\b/.test(body) ? "skipped" : "passed"));
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key) continue;
@@ -216,7 +219,7 @@ async function checkout(commit: string, root: string, sub: string, overlay: { pa
   return dir;
 }
 
-function e2eReport(dir: string) {
+export function e2eReport(dir: string) {
   for (let d = dir; ; d = dirname(d)) {
     if (["ts", "mts", "js", "mjs"].some((ext) => existsSync(join(d, `e2e.config.${ext}`)))) return join(d, ".e2e", "junit.xml");
     if (dirname(d) === d) return undefined;
@@ -241,7 +244,7 @@ export async function runTests(
   });
   for (const path of e2e ? [junit, e2e] : [junit]) {
     try {
-      return parseJUnit(await readFile(path, "utf8"), failures, frameworkOf(template) ? "errored" : "failed");
+      return parseJUnit(await readFile(path, "utf8"), failures, errorMeans(template));
     } catch {}
   }
   return new Map<string, Outcome>();
@@ -353,29 +356,33 @@ export function summaryMarkdown(r: Result) {
   ].join("\n");
 }
 
-type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string };
+type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; ignore?: string };
 
 const RUNNERS: Runner[] = [
-  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}" },
-  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
-  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
+  { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
+  { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
+  { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
   {
     word: "e2e run",
-    at: /(?:^|&&\s*|\|\|\s*|;\s*|\b(?:npx|bunx|exec|dlx|yarn)\s+)e2e run\b/,
+    at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e run\b/,
     name: "e2e",
     dep: "e2e",
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
+    errorIsNoRun: true,
+    ignore: ".e2e/",
   },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
-  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
-  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" },
+  { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
+  { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true },
 ];
 
 const where = (r: Runner, command: string) => (r.at ? command.search(r.at) : command.indexOf(r.word));
 
 export const frameworkOf = (command: string) => RUNNERS.find((r) => where(r, command) >= 0)?.name;
+
+export const errorMeans = (command: string) => (RUNNERS.find((r) => where(r, command) >= 0)?.errorIsNoRun ? "errored" : "failed");
 
 type Pkg = { scripts?: Record<string, string>; dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
 
@@ -385,7 +392,7 @@ export function detectRunner(pkg: Pkg | null) {
   const named = RUNNERS.filter((r) => r.test && where(r, script) >= 0).sort((a, b) => where(a, script) - where(b, script));
   const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && r.dep in deps);
   if (!runner?.test) return undefined;
-  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined };
+  return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined, ignore: runner.ignore };
 }
 
 export const TEST_EXAMPLES = RUNNERS.filter((r) => r.word === "vitest" || r.word === "node --test").map((r) => `  test: ${r.test}`).join("\n");

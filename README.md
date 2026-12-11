@@ -62,11 +62,11 @@ file arguments as patterns, so a test file under a folder such as `app/[id]/` ma
 
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
-commit shows the first lines of its failure message. With a runner `init` knows, a test that errors without your
-change before it could check anything (the app did not answer, a fixture is missing) is "didn't run before", not
-proven: those runners report a failed check or a thrown error as a failure, and an error only when the test could
-not run. With any other test command an error counts as a failure, because JUnit-style runners such as PHPUnit
-report a thrown exception that way. The test runner's own output is hidden; add `--verbose`
+commit shows the first lines of its failure message. A test that could not check anything without your change is
+"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test or
+e2e, which report a failed check or a thrown error as a failure. Playwright, pytest and other runners report a
+thrown error or a timed-out action as an error too, so there an error counts as a failure, except when the
+app did not answer (`ERR_CONNECTION_REFUSED`). The test runner's own output is hidden; add `--verbose`
 to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
 
 `init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
