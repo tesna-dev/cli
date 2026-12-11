@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { tesnaWorkflow } from "./ci.ts";
 import { CliError, EXIT, findConfig, gitRoot, listProjects, readText } from "./cli.ts";
-import { baseRef, detectRunner, e2eReport, frameworkOf, git } from "./prove.ts";
+import { baseRef, e2eReport, frameworkOf, git } from "./prove.ts";
 
 const exec = promisify(execFile);
 
@@ -34,7 +34,19 @@ async function checks(): Promise<Check[]> {
     add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI} login`);
   }
 
-  const { config, dir } = await findConfig();
+  const { config, dir, sub } = await findConfig();
+  const root = gitRoot();
+  const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  const installed = (name: string) =>
+    [dir, ...(root ? [root] : [])].some((d) => {
+      if (existsSync(join(d, "node_modules", name))) return true;
+      try {
+        const pkg = JSON.parse(readFileSync(join(d, "package.json"), "utf8"));
+        return name in { ...pkg.dependencies, ...pkg.devDependencies };
+      } catch {
+        return false;
+      }
+    });
   if (!config.project) add("fail", "No tesna.yaml with a project here", `${CLI} init`);
   else if (projects && !projects.some((p) => p.key.toLowerCase() === config.project!.toLowerCase())) {
     add("fail", `tesna.yaml names project ${config.project}, which this workspace doesn't have`, `Projects: ${projects.map((p) => p.key).join(", ") || "none"}. Fix the project line, or sign in to the other workspace.`);
@@ -46,40 +58,33 @@ async function checks(): Promise<Check[]> {
   else {
     add("ok", `Test command: ${runner ?? "your own command"}`);
     if (!test.includes("{files}")) add("warn", "The test command has no {files}, so every run runs every test", "Add {files} where the test files go");
-    if (runner === "Jest") {
-      let pkg = null;
-      try {
-        pkg = JSON.parse((await readText(join(dir, "package.json"))) ?? "null");
-      } catch {}
-      if (detectRunner(pkg)?.needs) add("fail", "Jest needs jest-junit to write its report", "npm install -D jest-junit");
-    }
+    if (runner === "Jest" && !installed("jest-junit")) add("fail", "Jest needs jest-junit to write its report", "npm install -D jest-junit");
     if (runner === "e2e") {
       const report = e2eReport(dir);
       const e2eDir = report ? dirname(dirname(report)) : undefined;
       const configText = e2eDir ? (await Promise.all(["ts", "mts", "js", "mjs"].map((ext) => readText(join(e2eDir, `e2e.config.${ext}`))))).find((t) => t !== null) : undefined;
       if (!configText) add("warn", "No e2e.config found from here", "Run npx e2e init, or run tesna from the folder that has it");
-      else if (!/\bcommand\s*:/.test(configText)) add("warn", "e2e doesn't start your app (no app.command in e2e.config)", "prove runs the tests in two checkouts. Add app.command so each one starts its own app");
+      else if (!/\bcommand\s*:/.test(code(configText))) add("warn", "e2e doesn't start your app (no app.command in e2e.config)", "prove runs the tests in two checkouts. Add app.command so each one starts its own app");
       const ignored = e2eDir ? await git(["check-ignore", "-q", ".e2e/junit.xml"], e2eDir).then(() => true, () => false) : true;
       if (!ignored) add("warn", "git doesn't ignore .e2e/, so check leaves files that stop prove", "Add .e2e/ to .gitignore");
     }
     if (runner === "Playwright") {
       const configText = (await Promise.all(["ts", "mts", "js", "mjs", "cjs"].map((ext) => readText(join(dir, `playwright.config.${ext}`))))).find((t) => t !== null);
-      if (configText && !/\bwebServer\b/.test(configText)) add("warn", "Playwright doesn't start your app (no webServer in playwright.config)", "prove runs the tests in two checkouts. Add webServer so each one starts its own app");
+      if (configText && !/\bwebServer\s*:/.test(code(configText))) add("warn", "Playwright doesn't start your app (no webServer in playwright.config)", "prove runs the tests in two checkouts. Add webServer so each one starts its own app");
     }
   }
 
-  const root = gitRoot();
   if (!root) add("fail", "Not inside a git repository", "prove compares two commits: run git init and commit your work");
   else {
     const base = await baseRef().catch(() => undefined);
     if (base) add("ok", `git: base branch ${base}`);
     else add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
-    const workflow = tesnaWorkflow(root);
+    const workflow = tesnaWorkflow(root, sub);
     if (!workflow) add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI} init --ci`);
     else {
       add("ok", `CI: ${workflow} runs tesna prove`);
       const secret = await secretIsSet(root);
-      if (secret === false) add("fail", "The repository has no TESNA_TOKEN secret, so the workflow can't sign in", "Create a CI key in Tesna (Settings > API keys), then: gh secret set TESNA_TOKEN");
+      if (secret === false) add("warn", "No TESNA_TOKEN among the repository's secrets", "If it isn't an organization or environment secret either: create a CI key in Tesna (Settings > API keys), then gh secret set TESNA_TOKEN");
       else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
     }
   }

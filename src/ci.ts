@@ -12,34 +12,64 @@ const read = (path: string) => {
   }
 };
 
-function manager(dir: string) {
-  const has = (file: string) => existsSync(join(dir, file));
-  if (has("bun.lock") || has("bun.lockb")) return { setup: ["      - uses: oven-sh/setup-bun@v2"], install: "bun install --frozen-lockfile" };
-  if (has("pnpm-lock.yaml")) {
-    const pinned = /"packageManager"\s*:/.test(read(join(dir, "package.json")));
-    return { setup: ["      - uses: pnpm/action-setup@v4", ...(pinned ? [] : ["        with:", "          version: latest"])], install: "pnpm install --frozen-lockfile" };
+function dependencies(dir: string) {
+  try {
+    const pkg = JSON.parse(read(join(dir, "package.json")));
+    return { ...pkg.dependencies, ...pkg.devDependencies } as Record<string, string>;
+  } catch {
+    return {};
   }
-  if (has("yarn.lock")) return { setup: ["      - run: corepack enable"], install: has(".yarnrc.yml") ? "yarn install --immutable" : "yarn install --frozen-lockfile" };
-  if (has("package-lock.json")) return { setup: [], install: "npm ci" };
-  if (has("package.json")) return { setup: [], install: "npm install" };
+}
+
+function manager(root: string, dir: string) {
+  const has = (file: string) => existsSync(join(root, dir, file));
+  if (has("bun.lock") || has("bun.lockb")) return { lock: true, setup: ["      - uses: oven-sh/setup-bun@v2"], install: "bun install --frozen-lockfile" };
+  if (has("pnpm-lock.yaml")) {
+    const pinned = /"packageManager"\s*:/.test(read(join(root, dir, "package.json")));
+    const options = pinned ? (dir ? [`          package_json_file: ${yaml(`${dir}/package.json`)}`] : []) : ["          version: latest"];
+    return { lock: true, setup: ["      - uses: pnpm/action-setup@v4", ...(options.length ? ["        with:", ...options] : [])], install: "pnpm install --frozen-lockfile" };
+  }
+  if (has("yarn.lock")) return { lock: true, setup: ["      - run: corepack enable"], install: has(".yarnrc.yml") ? "yarn install --immutable" : "yarn install --frozen-lockfile" };
+  if (has("package-lock.json")) return { lock: true, setup: [], install: "npm ci" };
+  if (has("package.json")) return { lock: false, setup: [], install: "npm install --no-package-lock" };
   return undefined;
 }
 
-export function tesnaWorkflow(root: string) {
+const yaml = (value: string) => (/^[\w./-]+$/.test(value) ? value : JSON.stringify(value));
+const folder = (value: string) => value.trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/^\.$/, "");
+
+function provedFolders(text: string) {
+  const lines = text.split("\n").filter((line) => !line.trim().startsWith("#"));
+  const steps: string[] = [];
+  for (const line of lines) {
+    if (/^\s*- /.test(line) || !steps.length) steps.push(line);
+    else steps[steps.length - 1] += `\n${line}`;
+  }
+  return steps
+    .filter((step) => /uses:\s*["']?tesna-dev\/cli@/.test(step) || /@tesna-dev\/cli\S*\s+prove\b/.test(step))
+    .map((step) => folder(step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1] ?? ""));
+}
+
+export function tesnaWorkflow(root: string, sub = "") {
   const dir = join(root, ".github", "workflows");
   try {
-    const file = readdirSync(dir).find((name) => /\.ya?ml$/.test(name) && /\buses:\s*tesna-dev\/cli@/.test(read(join(dir, name))));
+    const file = readdirSync(dir).find((name) => /\.ya?ml$/.test(name) && provedFolders(read(join(dir, name))).includes(folder(sub)));
     return file ? `.github/workflows/${file}` : undefined;
   } catch {
     return undefined;
   }
 }
 
+export function workflowPath(root: string, sub: string) {
+  const names = [WORKFLOW, ...(sub ? [`.github/workflows/tesna-${sub.replace(/[^\w.-]+/g, "-")}.yml`] : [])];
+  return names.find((name) => !existsSync(join(root, name)));
+}
+
 export function workflow(root: string, sub: string, test: string) {
-  const at = ["", sub].find((d) => manager(join(root, d)));
-  const pm = at === undefined ? undefined : manager(join(root, at));
-  const { node, steps } = ciSetup(test);
-  const yaml = (value: string) => (/^[\w./-]+$/.test(value) ? value : JSON.stringify(value));
+  const dirs = [...new Set(["", sub])];
+  const at = dirs.find((d) => manager(root, d)?.lock) ?? dirs.find((d) => manager(root, d));
+  const pm = at === undefined ? undefined : manager(root, at);
+  const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join(root, sub)) });
   const inDir = (d: string, indent = "        ") => (d ? [`${indent}working-directory: ${yaml(d)}`] : []);
   return [
     "name: Tesna prove",

@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
-import { tesnaWorkflow, WORKFLOW, workflow } from "./ci.ts";
+import { tesnaWorkflow, WORKFLOW, workflow, workflowPath } from "./ci.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
@@ -326,12 +326,14 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     if (next) writes.push({ path, text: next });
     hookFile = { file: shown(path), added: next !== null };
   }
-  const existingWorkflow = root ? tesnaWorkflow(root) : undefined;
-  let ci: { file: string; added: boolean } | undefined;
+  const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
+  const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
+  let ci: { file: string; added: boolean; inTheWay?: boolean } | undefined;
   if (opts.ci) {
     if (!root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
-    if (!existingWorkflow) writes.push({ path: join(root, WORKFLOW), text: workflow(root, relative(root, process.cwd()).split(sep).join("/"), test ?? "") });
-    ci = { file: existingWorkflow ?? WORKFLOW, added: !existingWorkflow };
+    const path = existingWorkflow ? undefined : workflowPath(root, sub);
+    if (path) writes.push({ path: join(root, path), text: workflow(root, sub, test ?? "") });
+    ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
   }
   if (!opts.dryRun) {
     for (const w of writes) {
@@ -388,7 +390,9 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
         ? `\n${res.would ? "Would add" : "Added"} ${res.ci.file}: it runs tesna prove on every pull request. It needs a CI key:\n` +
             `  1. Create one in Tesna under Settings > API keys (${res.url})\n` +
             "  2. Store it as a repository secret:  gh secret set TESNA_TOKEN"
-        : `\n${res.ci.file} already runs tesna prove.`,
+        : res.ci.inTheWay
+          ? `\n${res.ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).`
+          : `\n${res.ci.file} already runs tesna prove.`,
     );
   }
   if (res.runner) console.log(`\nFound ${res.runner}. tesna prove will run:\n  ${res.test}\nChange the test line in tesna.yaml if your tests run another way.`);
