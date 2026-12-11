@@ -291,7 +291,12 @@ async function findRunner() {
 
 async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean }) {
   if (!(await settings()).token) await login(undefined);
-  const existing = (await readText("tesna.yaml")) ?? "";
+  const here = await readText("tesna.yaml");
+  const above = here === null ? await findConfig() : undefined;
+  if (above?.config.project && !project) {
+    throw new CliError(`tesna.yaml is in ${relative(process.cwd(), above.dir) || "."}. Run init there, or pass --project to set up another project in this folder.`, EXIT.usage);
+  }
+  const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
   const projects = await listProjects();
@@ -482,6 +487,8 @@ export async function run(argv: string[]): Promise<number> {
     console.log(HELP);
     return command || values.help ? EXIT.ok : EXIT.usage;
   }
+
+  if ((values.ci || values["dry-run"]) && command !== "init") throw new CliError("--ci and --dry-run only work with init.", EXIT.usage);
 
   switch (command) {
     case "login": {

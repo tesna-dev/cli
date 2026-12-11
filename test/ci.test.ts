@@ -83,6 +83,13 @@ test("a package in a subfolder installs where the lockfile is and proves in its 
   });
 });
 
+test("a root and a package that each have a lockfile are both installed", async () => {
+  await inDir({ "package.json": "{}", "package-lock.json": "{}", "apps/web/package.json": PW, "apps/web/pnpm-lock.yaml": "" }, (dir) => {
+    const yml = workflow(dir, "apps/web", "npx playwright test {files} --reporter=junit");
+    assert.match(yml, /- uses: pnpm\/action-setup@v4\n {8}with:\n {10}version: latest\n {6}- run: npm ci\n {6}- run: pnpm install --frozen-lockfile\n {8}working-directory: apps\/web\n {6}- run: npx --no-install playwright/);
+  });
+});
+
 test("without a lockfile the install does not write one, so the tree stays clean for prove", async () => {
   await inDir({ "package.json": "{}" }, (dir) => {
     assert.match(workflow(dir, "", ""), /- run: npm install --no-package-lock\n/);
@@ -125,6 +132,23 @@ test("finds a workflow that already proves this folder, whatever its name", asyn
     assert.equal(tesnaWorkflow(dir), undefined);
   });
   await inDir({}, (dir) => assert.equal(tesnaWorkflow(dir), undefined));
+});
+
+test("a run step proves the folder its job or its own cd puts it in", async () => {
+  const job = "jobs:\n  prove:\n    defaults:\n      run:\n        working-directory: apps/web\n    steps:\n      - uses: actions/checkout@v4\n      - run: npx @tesna-dev/cli prove\n";
+  await inDir({ ".github/workflows/ci.yml": job }, (dir) => {
+    assert.equal(tesnaWorkflow(dir, "apps/web"), ".github/workflows/ci.yml");
+    assert.equal(tesnaWorkflow(dir), undefined);
+  });
+  await inDir({ ".github/workflows/ci.yml": "jobs:\n  prove:\n    steps:\n      - run: cd apps/api && npx @tesna-dev/cli prove\n" }, (dir) => {
+    assert.equal(tesnaWorkflow(dir, "apps/api"), ".github/workflows/ci.yml");
+    assert.equal(tesnaWorkflow(dir), undefined);
+  });
+  const two = `jobs:\n  prove:\n    steps:\n${STEP()}  deploy:\n    defaults:\n      run:\n        working-directory: apps/web\n    steps:\n      - run: make deploy\n`;
+  await inDir({ ".github/workflows/ci.yml": two }, (dir) => {
+    assert.equal(tesnaWorkflow(dir), ".github/workflows/ci.yml");
+    assert.equal(tesnaWorkflow(dir, "apps/web"), undefined);
+  });
 });
 
 test("a workflow file that is already there is never replaced", async () => {

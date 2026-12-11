@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { tesnaWorkflow } from "./ci.ts";
 import { CliError, EXIT, findConfig, gitRoot, listProjects, readText } from "./cli.ts";
@@ -36,7 +36,7 @@ async function checks(): Promise<Check[]> {
 
   const { config, dir, sub } = await findConfig();
   const root = gitRoot();
-  const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  const code = (text: string) => text.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join("\n");
   const installed = (name: string) =>
     [dir, ...(root ? [root] : [])].some((d) => {
       if (existsSync(join(d, "node_modules", name))) return true;
@@ -80,7 +80,7 @@ async function checks(): Promise<Check[]> {
     if (base) add("ok", `git: base branch ${base}`);
     else add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
     const workflow = tesnaWorkflow(root, sub);
-    if (!workflow) add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI} init --ci`);
+    if (!workflow) add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI} init --ci${dir === process.cwd() ? "" : `, from ${relative(process.cwd(), dir) || "."}`}`);
     else {
       add("ok", `CI: ${workflow} runs tesna prove`);
       const secret = await secretIsSet(root);

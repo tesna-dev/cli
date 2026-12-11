@@ -176,6 +176,29 @@ test("init --dry-run lists what it would write and writes nothing", async () => 
   }
 });
 
+test("--ci and --dry-run are refused by every command but init", async () => {
+  await assert.rejects(run(["todo", "--dry-run"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /only work with init/.test(e.message));
+  await assert.rejects(run(["start", "TES-1", "--ci"]), (e: { code: number }) => e.code === EXIT.usage);
+});
+
+test("init below the folder that has tesna.yaml points there instead of making a second project", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\ntest: node --test {files}\n" }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      await mkdir(join(dir, "src"));
+      process.chdir(join(dir, "src"));
+      await assert.rejects(run(["init", "--ci"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /tesna\.yaml is in \.\.\. Run init there/.test(e.message));
+      assert.equal(existsSync(join(dir, "src", "tesna.yaml")), false);
+      assert.match(await capture(() => run(["doctor"])), /init --ci, from \.\./);
+      await capture(() => run(["init", "--project", "TES"]));
+      assert.equal(existsSync(join(dir, "src", "tesna.yaml")), true);
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test("init without --ci points to it, and --ci outside a git repository is a usage error", async () => {
   const server = await fakeTesna();
   try {
@@ -206,7 +229,7 @@ test("doctor says what is set up and what to fix", async () => {
       const jest = await readFile(join(dir, "tesna.yaml"), "utf8");
       await writeFile(join(dir, "tesna.yaml"), pw);
       assert.match(await capture(() => run(["doctor"])), /! Playwright doesn't start your app \(no webServer in playwright\.config\)/);
-      await writeFile(join(dir, "playwright.config.ts"), "export default {\n  webServer: { command: 'npm start', url: 'http://127.0.0.1:3000' }, // starts the app\n};\n");
+      await writeFile(join(dir, "playwright.config.ts"), "export default {\n  testMatch: '**/*.spec.ts',\n  webServer: { command: 'npm start', url: 'http://127.0.0.1:3000' }, // starts the app\n  testIgnore: '**/fixtures/**',\n};\n");
       assert.doesNotMatch(await capture(() => run(["doctor"])), /Playwright doesn't start your app/);
       await writeFile(join(dir, "tesna.yaml"), jest);
       const body = JSON.parse(await capture(async () => void (code = await run(["doctor", "--json"]))));

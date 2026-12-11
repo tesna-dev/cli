@@ -3,7 +3,7 @@
 // src/cli.ts
 import { appendFile, chmod, mkdir as mkdir2, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname as dirname4, join as join5, relative, resolve, sep } from "node:path";
+import { dirname as dirname4, join as join5, relative as relative2, resolve, sep } from "node:path";
 import { existsSync as existsSync4 } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
@@ -601,16 +601,33 @@ var yaml = (value) => /^[\w./-]+$/.test(value) ? value : JSON.stringify(value);
 var folder = (value) => value.trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/^\.$/, "");
 function provedFolders(text) {
   const lines = text.split(`
-`).filter((line) => !line.trim().startsWith("#"));
+`).filter((line) => line.trim() && !line.trim().startsWith("#"));
+  const defaults = lines.join(`
+`).match(/^\s*defaults:\s*\n\s*run:\s*\n(?:\s*shell:.*\n)?\s*working-directory:\s*["']?([^"'\n#]+)/m)?.[1];
   const steps = [];
+  let indent = -1;
   for (const line of lines) {
-    if (/^\s*- /.test(line) || !steps.length)
+    const at = line.search(/\S/);
+    if (/^\s*- /.test(line)) {
       steps.push(line);
-    else
+      indent = at;
+    } else if (indent >= 0 && at > indent)
       steps[steps.length - 1] += `
 ${line}`;
+    else
+      indent = -1;
   }
-  return steps.filter((step) => /uses:\s*["']?tesna-dev\/cli@/.test(step) || /@tesna-dev\/cli\S*\s+prove\b/.test(step)).map((step) => folder(step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1] ?? ""));
+  return steps.flatMap((step) => {
+    const action = /uses:\s*["']?tesna-dev\/cli@/.test(step);
+    if (!action && !/@tesna-dev\/cli\S*\s+prove\b/.test(step))
+      return [];
+    const own = step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1];
+    if (own !== undefined)
+      return [folder(own)];
+    if (action)
+      return [""];
+    return [folder(step.match(/\bcd\s+["']?([^\s"'&;]+)/)?.[1] ?? defaults ?? "")];
+  });
 }
 function tesnaWorkflow(root, sub = "") {
   const dir = join3(root, ".github", "workflows");
@@ -627,10 +644,13 @@ function workflowPath(root, sub) {
 }
 function workflow(root, sub, test) {
   const dirs = [...new Set(["", sub])];
-  const at = dirs.find((d) => manager(root, d)?.lock) ?? dirs.find((d) => manager(root, d));
-  const pm = at === undefined ? undefined : manager(root, at);
+  const locked = dirs.filter((d) => manager(root, d)?.lock);
+  const installs = (locked.length ? locked : dirs.filter((d) => manager(root, d)).slice(0, 1)).map((d) => ({ dir: d, pm: manager(root, d) }));
   const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join3(root, sub)) });
   const inDir = (d, indent = "        ") => d ? [`${indent}working-directory: ${yaml(d)}`] : [];
+  const setup = [...new Set(installs.map((i) => i.pm.setup.join(`
+`)).filter(Boolean))].flatMap((block) => block.split(`
+`));
   return [
     "name: Tesna prove",
     "on: pull_request",
@@ -643,7 +663,8 @@ function workflow(root, sub, test) {
     "      pull-requests: write",
     "    steps:",
     "      - uses: actions/checkout@v4",
-    ...pm ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...pm.setup, `      - run: ${pm.install}`, ...inDir(at)] : [],
+    ...installs.length ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...setup] : [],
+    ...installs.flatMap((i) => [`      - run: ${i.pm.install}`, ...inDir(i.dir)]),
     ...steps.flatMap((step) => [`      - run: ${step}`, ...inDir(sub)]),
     "      - uses: tesna-dev/cli@v0",
     "        with:",
@@ -657,7 +678,7 @@ function workflow(root, sub, test) {
 // src/doctor.ts
 import { execFile as execFile2 } from "node:child_process";
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
-import { dirname as dirname3, join as join4 } from "node:path";
+import { dirname as dirname3, join as join4, relative } from "node:path";
 import { promisify as promisify2 } from "node:util";
 var exec2 = promisify2(execFile2);
 var CLI2 = "npx @tesna-dev/cli";
@@ -684,7 +705,9 @@ async function checks() {
   }
   const { config, dir, sub } = await findConfig();
   const root = gitRoot();
-  const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+  const code = (text) => text.split(`
+`).filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join(`
+`);
   const installed = (name) => [dir, ...root ? [root] : []].some((d) => {
     if (existsSync3(join4(d, "node_modules", name)))
       return true;
@@ -741,7 +764,7 @@ async function checks() {
       add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
     const workflow2 = tesnaWorkflow(root, sub);
     if (!workflow2)
-      add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI2} init --ci`);
+      add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI2} init --ci${dir === process.cwd() ? "" : `, from ${relative(process.cwd(), dir) || "."}`}`);
     else {
       add("ok", `CI: ${workflow2} runs tesna prove`);
       const secret = await secretIsSet(root);
@@ -1271,7 +1294,12 @@ async function findRunner() {
 async function init(project, json, opts) {
   if (!(await settings()).token)
     await login(undefined);
-  const existing = await readText("tesna.yaml") ?? "";
+  const here = await readText("tesna.yaml");
+  const above = here === null ? await findConfig() : undefined;
+  if (above?.config.project && !project) {
+    throw new CliError(`tesna.yaml is in ${relative2(process.cwd(), above.dir) || "."}. Run init there, or pass --project to set up another project in this folder.`, EXIT.usage);
+  }
+  const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
   const projects = await listProjects();
@@ -1316,7 +1344,7 @@ test: ${runner.test}
       writes.push({ path, text: next });
     hookFile = { file: shown(path), added: next !== null };
   }
-  const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
+  const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   let ci;
   if (opts.ci) {
@@ -1349,7 +1377,7 @@ test: ${runner.test}
     needs: runner?.needs
   };
 }
-var shown = (path) => relative(process.cwd(), resolve(path)).split(sep).join("/");
+var shown = (path) => relative2(process.cwd(), resolve(path)).split(sep).join("/");
 async function ignoreLine(folder2) {
   const report = e2eReport(process.cwd());
   const dir = report ? dirname4(dirname4(report)) : process.cwd();
@@ -1413,7 +1441,7 @@ async function findConfig() {
   for (let dir = process.cwd();; dir = dirname4(dir)) {
     const text = await readText(join5(dir, "tesna.yaml"));
     if (text !== null)
-      return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
+      return { config: parseYaml(text), dir, sub: root ? relative2(root, dir).split(sep).join("/") : "" };
     if (dir === root || dirname4(dir) === dir)
       return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
@@ -1478,6 +1506,8 @@ async function run(argv) {
     console.log(HELP);
     return command || values.help ? EXIT.ok : EXIT.usage;
   }
+  if ((values.ci || values["dry-run"]) && command !== "init")
+    throw new CliError("--ci and --dry-run only work with init.", EXIT.usage);
   switch (command) {
     case "login": {
       const res = await login(arg);
@@ -1528,7 +1558,7 @@ async function run(argv) {
       const framework = values.framework ?? frameworkOf((await findConfig()).config.test ?? "");
       if (!framework)
         throw new CliError("Can't tell the test framework: pass --framework, e.g. --framework Playwright", EXIT.usage);
-      const path = relative(gitRoot() ?? process.cwd(), resolve(file)).split(sep).join("/");
+      const path = relative2(gitRoot() ?? process.cwd(), resolve(file)).split(sep).join("/");
       const res = await callTool("link_automation", { test_key: arg, file_path: path, framework });
       out(res, () => console.log(String(res.message ?? `Linked ${arg} to ${path}.`)));
       return EXIT.ok;

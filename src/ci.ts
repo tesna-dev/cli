@@ -39,15 +39,26 @@ const yaml = (value: string) => (/^[\w./-]+$/.test(value) ? value : JSON.stringi
 const folder = (value: string) => value.trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/^\.$/, "");
 
 function provedFolders(text: string) {
-  const lines = text.split("\n").filter((line) => !line.trim().startsWith("#"));
+  const lines = text.split("\n").filter((line) => line.trim() && !line.trim().startsWith("#"));
+  const defaults = lines.join("\n").match(/^\s*defaults:\s*\n\s*run:\s*\n(?:\s*shell:.*\n)?\s*working-directory:\s*["']?([^"'\n#]+)/m)?.[1];
   const steps: string[] = [];
+  let indent = -1;
   for (const line of lines) {
-    if (/^\s*- /.test(line) || !steps.length) steps.push(line);
-    else steps[steps.length - 1] += `\n${line}`;
+    const at = line.search(/\S/);
+    if (/^\s*- /.test(line)) {
+      steps.push(line);
+      indent = at;
+    } else if (indent >= 0 && at > indent) steps[steps.length - 1] += `\n${line}`;
+    else indent = -1;
   }
-  return steps
-    .filter((step) => /uses:\s*["']?tesna-dev\/cli@/.test(step) || /@tesna-dev\/cli\S*\s+prove\b/.test(step))
-    .map((step) => folder(step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1] ?? ""));
+  return steps.flatMap((step) => {
+    const action = /uses:\s*["']?tesna-dev\/cli@/.test(step);
+    if (!action && !/@tesna-dev\/cli\S*\s+prove\b/.test(step)) return [];
+    const own = step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1];
+    if (own !== undefined) return [folder(own)];
+    if (action) return [""];
+    return [folder(step.match(/\bcd\s+["']?([^\s"'&;]+)/)?.[1] ?? defaults ?? "")];
+  });
 }
 
 export function tesnaWorkflow(root: string, sub = "") {
@@ -67,10 +78,11 @@ export function workflowPath(root: string, sub: string) {
 
 export function workflow(root: string, sub: string, test: string) {
   const dirs = [...new Set(["", sub])];
-  const at = dirs.find((d) => manager(root, d)?.lock) ?? dirs.find((d) => manager(root, d));
-  const pm = at === undefined ? undefined : manager(root, at);
+  const locked = dirs.filter((d) => manager(root, d)?.lock);
+  const installs = (locked.length ? locked : dirs.filter((d) => manager(root, d)).slice(0, 1)).map((d) => ({ dir: d, pm: manager(root, d)! }));
   const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join(root, sub)) });
   const inDir = (d: string, indent = "        ") => (d ? [`${indent}working-directory: ${yaml(d)}`] : []);
+  const setup = [...new Set(installs.map((i) => i.pm.setup.join("\n")).filter(Boolean))].flatMap((block) => block.split("\n"));
   return [
     "name: Tesna prove",
     "on: pull_request",
@@ -83,7 +95,8 @@ export function workflow(root: string, sub: string, test: string) {
     "      pull-requests: write",
     "    steps:",
     "      - uses: actions/checkout@v4",
-    ...(pm ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...pm.setup, `      - run: ${pm.install}`, ...inDir(at!)] : []),
+    ...(installs.length ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...setup] : []),
+    ...installs.flatMap((i) => [`      - run: ${i.pm.install}`, ...inDir(i.dir)]),
     ...steps.flatMap((step) => [`      - run: ${step}`, ...inDir(sub)]),
     "      - uses: tesna-dev/cli@v0",
     "        with:",
