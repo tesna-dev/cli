@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectRunner, errorMeans, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -197,41 +197,62 @@ test("detects e2e by its dependency or its own command, not by the word in a scr
     assert.equal(frameworkOf(script), undefined, script);
   }
   assert.equal(frameworkOf("npx e2e run {files} --reporter junit --retries 0 --output .e2e"), "e2e");
-  for (const command of ["pnpm exec e2e run {files}", "pnpm e2e run {files}", "npx -y e2e run", "npm exec -- e2e run", "bun x e2e run", "./node_modules/.bin/e2e run", "CI=1 e2e run", "vitest run && e2e run"]) {
-    assert.equal(frameworkOf(command.replace("vitest run && ", "")), "e2e", command);
+  for (const command of ["pnpm exec e2e run {files}", "pnpm e2e run {files}", "npx -y e2e run", "npm exec -- e2e run", "bun x e2e run", "./node_modules/.bin/e2e run", "CI=1 e2e run", "npx e2e@0.26.1 run {files}"]) {
+    assert.equal(frameworkOf(command), "e2e", command);
   }
   for (const command of ["npm -w e2e run test", "yarn --cwd packages/e2e run test", "npm run test:e2e run"]) assert.equal(frameworkOf(command), undefined, command);
+  assert.equal(detectRunner({ scripts: { test: "pnpm --filter e2e run test" }, devDependencies: { e2e: "workspace:*" } }), undefined);
+  assert.equal(detectRunner({ devDependencies: { e2e: "file:../e2e" } }), undefined);
 });
 
-test("an error means the test couldn't run only where the runner says so", () => {
-  for (const command of ["npx vitest run {files}", "npx jest {files}", "npx mocha {files}", "node --test {files}", "bun test {files}", "npx e2e run {files}"]) {
-    assert.equal(errorMeans(command), "errored", command);
+test("a runner is named by its own word in the command, the first one when there are several", () => {
+  assert.equal(frameworkOf("vitest run && e2e run"), "Vitest");
+  assert.equal(frameworkOf("bun test:e2e {files}"), undefined);
+  assert.equal(frameworkOf("dotenv -e .env.jest -- npx playwright test"), "Playwright");
+  assert.equal(frameworkOf("node vitest.mjs {junit} {files}"), undefined);
+  assert.equal(frameworkOf("npx jest {files} --reporters=default --reporters=jest-junit"), "Jest");
+});
+
+test("an error means the test couldn't run only where every runner in the command says so", () => {
+  for (const command of ["npx vitest run {files}", "npx jest {files}", "npx mocha {files}", "node --test {files}", "bun test {files}", "npx e2e run {files}", "vitest run && e2e run"]) {
+    assert.equal(rulesFor(command).error, "errored", command);
   }
-  for (const command of ["npx playwright test {files} --reporter=junit", "python -m pytest --junitxml={junit} {files}", "npx cypress run", "vendor/bin/phpunit --log-junit {junit} {files}"]) {
-    assert.equal(errorMeans(command), "failed", command);
+  for (const command of [
+    "npx playwright test {files} --reporter=junit",
+    "python -m pytest --junitxml={junit} {files}",
+    "npx cypress run",
+    "vendor/bin/phpunit --log-junit {junit} {files}",
+    "bun test:e2e {files}",
+    "dotenv -e .env.jest -- npx playwright test",
+    "vitest run && playwright test",
+  ]) {
+    assert.equal(rulesFor(command).error, "failed", command);
   }
+});
+
+test("e2e: a step the model could not judge is not a test that failed", () => {
+  const xml = (type: string) => `<testsuite><testcase name="che-9.balance shows [web]"><failure message="could not judge" type="${type}">x</failure></testcase></testsuite>`;
+  const rules = rulesFor("npx e2e run {files} --reporter junit --retries 0 --output .e2e");
+  for (const type of ["ASSERTION_INCONCLUSIVE", "MODEL_REFUSED", "CONTEXT_OVERFLOW"]) assert.equal(parseJUnit(xml(type), undefined, rules).get("che-9.balance shows [web]"), "errored", type);
+  for (const type of ["ASSERTION_FAILED", "LOCATOR_NOT_FOUND", "ERROR"]) assert.equal(parseJUnit(xml(type), undefined, rules).get("che-9.balance shows [web]"), "failed", type);
+  assert.equal(parseJUnit(xml("ASSERTION_INCONCLUSIVE"), undefined, rulesFor("npx vitest run")).get("che-9.balance shows [web]"), "failed");
 });
 
 test("Playwright: a thrown error or a timed-out action fails first, an app that doesn't answer does not", () => {
   const xml = `<testsuite>
     <testcase name="che-1.redeem clicks the button"><error message="locator.click: Timeout 500ms exceeded." type="TimeoutError"/></testcase>
-    <testcase name="che-1.total throws"><error message="o.missing is not a function" type="TypeError"/></testcase>
-    <testcase name="che-1.opens the page"><error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/></testcase>
+    <testcase name="che-1.total throws"><error message="o.missing is not a function" type="TypeError"/><system-out><![CDATA[connect ECONNREFUSED 127.0.0.1:9229]]></system-out></testcase>
+    <testcase name="che-1.opens the page [chromium]"><error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/></testcase>
+    <testcase name="che-1.opens the page [firefox]"><error message="page.goto: NS_ERROR_CONNECTION_REFUSED" type="Error"/></testcase>
+    <testcase name="che-1.opens the page [webkit]"><error type="Error">page.goto: Could not connect to the server.</error></testcase>
   </testsuite>`;
-  const before = parseJUnit(xml, undefined, errorMeans("npx playwright test {files} --reporter=junit"));
-  const after = parseJUnit(xml.replace(/<error[^>]*\/>/g, ""));
+  const before = parseJUnit(xml, undefined, rulesFor("npx playwright test {files} --reporter=junit"));
+  const after = parseJUnit(xml.replace(/<error[^>]*(?:\/>|>[^<]*<\/error>)/g, ""));
   const c = (key: string) => ({ story: "CHE-1", title: key, test_key: key });
   assert.deepEqual(
     judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens")], before, after).map((v) => [v.verdict, v.before]),
     [["proven", "failed"], ["proven", "failed"], ["no_baseline", "errored"]],
   );
-});
-
-test("with a test command Tesna doesn't know, an error counts as a failure", () => {
-  const xml = `<testsuite><testcase name="che-9.balance shows"><error message="Call to undefined method"/></testcase></testsuite>`;
-  const cases = [{ story: "CHE-9", title: "Balance shows", test_key: "che-9.balance" }];
-  const passed = parseJUnit(`<testsuite><testcase name="che-9.balance shows"/></testsuite>`);
-  assert.equal(judge(cases, parseJUnit(xml, undefined, "failed"), passed)[0].verdict, "proven");
 });
 
 test("reads e2e's report from .e2e beside its config, and never an old one", async () => {

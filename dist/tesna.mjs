@@ -96,16 +96,21 @@ function failureText(body) {
 `).slice(0, 12).join(`
 `);
 }
-var UNREACHABLE = /\bERR_CONNECTION_REFUSED\b|\bECONNREFUSED\b/;
-function parseJUnit(xml, failures, errorMeans = "errored") {
+var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could not connect to (?:the )?server/i;
+function element(body, tag) {
+  const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
+  return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`) } : undefined;
+}
+function parseJUnit(xml, failures, rules = { error: "errored" }) {
   const results = new Map;
   const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const error = /<error\b/.test(body) ? UNREACHABLE.test(body) ? "errored" : errorMeans : undefined;
-    const outcome = /<failure\b/.test(body) ? "failed" : error ?? (/<skipped\b/.test(body) ? "skipped" : "passed");
+    const failure = element(body, "failure");
+    const error = element(body, "error");
+    const outcome = failure ? rules.noVerdict?.test(attr(failure.attrs, "type")) ? "errored" : "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
@@ -255,7 +260,7 @@ function e2eReport(dir) {
   }
 }
 async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
-  const e2e = frameworkOf(template) === "e2e" ? e2eReport(dir) : undefined;
+  const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
   await shell(testCommand(template, files, junit), dir, quiet, {
@@ -266,7 +271,7 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
   });
   for (const path of e2e ? [junit, e2e] : [junit]) {
     try {
-      return parseJUnit(await readFile(path, "utf8"), failures, errorMeans(template));
+      return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template));
     } catch {}
   }
   return new Map;
@@ -374,11 +379,12 @@ var RUNNERS = [
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
   {
     word: "e2e run",
-    at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e run\b/,
+    at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
     name: "e2e",
     dep: "e2e",
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
     errorIsNoRun: true,
+    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
     ignore: ".e2e/"
   },
   { word: "cypress", name: "Cypress" },
@@ -386,14 +392,23 @@ var RUNNERS = [
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true }
 ];
-var where = (r, command) => r.at ? command.search(r.at) : command.indexOf(r.word);
-var frameworkOf = (command) => RUNNERS.find((r) => where(r, command) >= 0)?.name;
-var errorMeans = (command) => RUNNERS.find((r) => where(r, command) >= 0)?.errorIsNoRun ? "errored" : "failed";
+var AT = new Map(RUNNERS.map((r) => [r, r.at ?? new RegExp(`(?<![\\w.-])${r.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w:.-])`)]));
+function runnersIn(command) {
+  return RUNNERS.map((r) => ({ r, i: command.search(AT.get(r)) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i).map((x) => x.r);
+}
+var frameworkOf = (command) => runnersIn(command)[0]?.name;
+function rulesFor(command) {
+  const found = runnersIn(command);
+  return {
+    error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
+    noVerdict: found.find((r) => r.noVerdict)?.noVerdict
+  };
+}
 function detectRunner(pkg) {
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const script = pkg?.scripts?.test ?? "";
-  const named = RUNNERS.filter((r) => r.test && where(r, script) >= 0).sort((a, b) => where(a, script) - where(b, script));
-  const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
+  const named = runnersIn(script).filter((r) => r.test);
+  const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps) && !/^(?:workspace|file|link|portal):/.test(deps[r.dep]));
   if (!runner?.test)
     return;
   return { name: runner.name, test: runner.test, needs: runner.needs && !(runner.needs in deps) ? runner.needs : undefined, ignore: runner.ignore };

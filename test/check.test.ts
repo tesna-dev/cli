@@ -179,11 +179,11 @@ test("a failing test that is only in the working tree is reported as failing in 
 test("a test that errors is reported as failing, not as missing", async () => {
   const { server } = await fakeTesna();
   try {
-    for (const script of ["run.mjs", "vitest.mjs"]) {
-      await inRepo({ "tesna.yaml": `project: TES\ntest: node ${script} {junit} {files}\n`, [script]: RUNNER }, async (dir) => {
+    for (const command of ["node run.mjs {junit} {files}", "RUNNER=vitest node run.mjs {junit} {files}"]) {
+      await inRepo({ "tesna.yaml": `project: TES\ntest: ${command}\n`, "run.mjs": RUNNER }, async (dir) => {
         await writeFile(join(dir, "gift.test.js"), "pass tes-12.shows-the-balance\nerror tes-12.rejects-an-expired-card\n");
         const body = JSON.parse((await check(["--json"])).out);
-        assert.deepEqual(body.cases.map((c: { status: string }) => c.status), ["passing", "failing", "missing"], script);
+        assert.deepEqual(body.cases.map((c: { status: string }) => c.status), ["passing", "failing", "missing"], command);
       });
     }
   } finally {
