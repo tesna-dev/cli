@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -184,10 +187,48 @@ test("a failure on one target outranks an error or a pass on another", () => {
   assert.equal(find(results, c("che-9.total")), "failed");
 });
 
-test("detects e2e by its dependency, not by the word in a script", () => {
+test("detects e2e by its dependency or its own command, not by the word in a script", () => {
   assert.equal(detectRunner({ devDependencies: { e2e: "0.26.1" } })?.name, "e2e");
+  assert.equal(detectRunner({ scripts: { test: "e2e run" }, devDependencies: { e2e: "0.26.1", vitest: "3" } })?.name, "e2e");
   assert.equal(detectRunner({ scripts: { test: "vitest run && npm run test:e2e" }, devDependencies: { vitest: "3", e2e: "0.26.1" } })?.name, "Vitest");
   assert.equal(detectRunner({ scripts: { test: "playwright test e2e/" }, devDependencies: { "@playwright/test": "1" } })?.name, "Playwright");
+  for (const script of ["pnpm --filter e2e run test", "npm --prefix e2e run test", "yarn workspace e2e run test"]) {
+    assert.equal(detectRunner({ scripts: { test: script }, devDependencies: { vitest: "3" } })?.name, "Vitest", script);
+    assert.equal(frameworkOf(script), undefined, script);
+  }
+  assert.equal(frameworkOf("npx e2e run {files} --reporter junit --retries 0 --output .e2e"), "e2e");
+  assert.equal(frameworkOf("pnpm exec e2e run {files}"), "e2e");
+});
+
+test("with a test command Tesna doesn't know, an error counts as a failure", () => {
+  const xml = `<testsuite><testcase name="che-9.balance shows"><error message="Call to undefined method"/></testcase></testsuite>`;
+  const cases = [{ story: "CHE-9", title: "Balance shows", test_key: "che-9.balance" }];
+  const passed = parseJUnit(`<testsuite><testcase name="che-9.balance shows"/></testsuite>`);
+  assert.equal(judge(cases, parseJUnit(xml, undefined, "failed"), passed)[0].verdict, "proven");
+});
+
+test("reads e2e's report from .e2e beside its config, and never an old one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-e2e-"));
+  try {
+    const junit = join(dir, "pkg", "junit.xml");
+    const report = (tag: string) => `<testsuite><testcase name="che-9.balance shows [web]">${tag}</testcase></testsuite>`;
+    await mkdir(join(dir, "pkg"), { recursive: true });
+    await mkdir(join(dir, ".e2e"), { recursive: true });
+    await writeFile(join(dir, "e2e.config.ts"), "export default {};\n");
+    await writeFile(join(dir, "fake.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync(process.argv[2], process.argv[3]);\n`);
+    const write = `node ../fake.mjs ../.e2e/junit.xml '${report('<error message="nothing answered"/>')}'`;
+    const known = await runTests(join(dir, "pkg"), `${write} || npx e2e run`, [], true, undefined, junit);
+    assert.equal(known.get("che-9.balance shows [web]"), "errored");
+    const stale = await runTests(join(dir, "pkg"), "node -e 0 || npx e2e run", [], true, undefined, junit);
+    assert.equal(stale.size, 0);
+    await writeFile(join(dir, ".e2e", "junit.xml"), report(""));
+    const other = await runTests(join(dir, "pkg"), "node -e 0", [], true, undefined, junit);
+    assert.equal(other.size, 0);
+    const unknown = await runTests(join(dir, "pkg"), `node ../fake.mjs junit.xml '${report('<error message="x"/>')}'`, [], true, undefined, junit);
+    assert.equal(unknown.get("che-9.balance shows [web]"), "failed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("a failing test case carries the message of the test that failed", () => {

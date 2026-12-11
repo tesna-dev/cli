@@ -25,6 +25,7 @@ const RUNNER = `import { readFileSync, writeFileSync } from "node:fs";
 const [out, ...files] = process.argv.slice(2);
 const cases = files.flatMap((f) => readFileSync(f, "utf8").split("\\n").filter(Boolean)).map((line) => {
   const [state, name] = line.split(" ");
+  if (state === "error") return \`<testcase name="\${name}"><error message="nothing answered"/></testcase>\`;
   return state === "fail" ? \`<testcase name="\${name}"><failure>x</failure></testcase>\` : \`<testcase name="\${name}"/>\`;
 });
 writeFileSync(out, \`<testsuite>\${cases.join("")}</testsuite>\`);
@@ -170,6 +171,21 @@ test("a failing test that is only in the working tree is reported as failing in 
       assert.deepEqual(body.cases.map((c: { status: string }) => c.status), ["passing", "failing", "missing"]);
       assert.equal(body.ok, false);
     });
+  } finally {
+    server.close();
+  }
+});
+
+test("a test that errors is reported as failing, not as missing", async () => {
+  const { server } = await fakeTesna();
+  try {
+    for (const script of ["run.mjs", "vitest.mjs"]) {
+      await inRepo({ "tesna.yaml": `project: TES\ntest: node ${script} {junit} {files}\n`, [script]: RUNNER }, async (dir) => {
+        await writeFile(join(dir, "gift.test.js"), "pass tes-12.shows-the-balance\nerror tes-12.rejects-an-expired-card\n");
+        const body = JSON.parse((await check(["--json"])).out);
+        assert.deepEqual(body.cases.map((c: { status: string }) => c.status), ["passing", "failing", "missing"], script);
+      });
+    }
   } finally {
     server.close();
   }

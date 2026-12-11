@@ -55,7 +55,7 @@ async function evaluate(keys: string[], opts: { base?: string; project?: string;
   }
   const rows = cases.map((c): Row => {
     const outcome = find(results, c);
-    return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" ? "failing" : "missing" };
+    return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" || outcome === "errored" ? "failing" : "missing" };
   });
   return { stories, rows, note: files.length && cases.length && !results.size ? NO_REPORT : undefined };
 }

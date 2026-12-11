@@ -96,14 +96,14 @@ function failureText(body) {
 `).slice(0, 12).join(`
 `);
 }
-function parseJUnit(xml, failures) {
+function parseJUnit(xml, failures, errorMeans = "errored") {
   const results = new Map;
   const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? "errored" : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? errorMeans : /<skipped\b/.test(body) ? "skipped" : "passed";
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
@@ -244,17 +244,27 @@ async function checkout(commit, root, sub, overlay, install) {
   }
   return dir;
 }
-var KNOWN_REPORTS = [".e2e/junit.xml"];
+function e2eReport(dir) {
+  for (let d = dir;; d = dirname(d)) {
+    if (["ts", "mts", "js", "mjs"].some((ext) => existsSync(join(d, `e2e.config.${ext}`))))
+      return join(d, ".e2e", "junit.xml");
+    if (dirname(d) === d)
+      return;
+  }
+}
 async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
+  const e2e = frameworkOf(template) === "e2e" ? e2eReport(dir) : undefined;
+  if (e2e)
+    await rm(e2e, { force: true });
   await shell(testCommand(template, files, junit), dir, quiet, {
     TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit
   });
-  for (const path of [junit, ...KNOWN_REPORTS.map((p) => join(dir, p))]) {
+  for (const path of e2e ? [junit, e2e] : [junit]) {
     try {
-      return parseJUnit(await readFile(path, "utf8"), failures);
+      return parseJUnit(await readFile(path, "utf8"), failures, frameworkOf(template) ? "errored" : "failed");
     } catch {}
   }
   return new Map;
@@ -360,17 +370,24 @@ var RUNNERS = [
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
-  { word: "e2e run", name: "e2e", dep: "e2e", test: "npx e2e run {files} --reporter junit --retries 0" },
+  {
+    word: "e2e run",
+    at: /(?:^|&&\s*|\|\|\s*|;\s*|\b(?:npx|bunx|exec|dlx|yarn)\s+)e2e run\b/,
+    name: "e2e",
+    dep: "e2e",
+    test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e"
+  },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}" }
 ];
-var frameworkOf = (command) => RUNNERS.find((r) => command.includes(r.word))?.name;
+var where = (r, command) => r.at ? command.search(r.at) : command.indexOf(r.word);
+var frameworkOf = (command) => RUNNERS.find((r) => where(r, command) >= 0)?.name;
 function detectRunner(pkg) {
   const deps = { ...pkg?.dependencies, ...pkg?.devDependencies };
   const script = pkg?.scripts?.test ?? "";
-  const named = RUNNERS.filter((r) => r.test && script.includes(r.word)).sort((a, b) => script.indexOf(a.word) - script.indexOf(b.word));
+  const named = RUNNERS.filter((r) => r.test && where(r, script) >= 0).sort((a, b) => where(a, script) - where(b, script));
   const runner = named[0] ?? RUNNERS.find((r) => r.test && r.dep && (r.dep in deps));
   if (!runner?.test)
     return;
@@ -433,7 +450,7 @@ ${untracked}`.split(`
   }
   const rows = cases.map((c) => {
     const outcome = find(results, c);
-    return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" ? "failing" : "missing" };
+    return { ...c, status: outcome === "passed" ? "passing" : outcome === "failed" || outcome === "errored" ? "failing" : "missing" };
   });
   return { stories, rows, note: files.length && cases.length && !results.size ? NO_REPORT : undefined };
 }
