@@ -35,6 +35,18 @@ In CI, set `TESNA_TOKEN` instead.
   is kept.
 - A `## Tesna` section in `AGENTS.md` (and `CLAUDE.md` if your repo has one) telling your agent to read the story
   and its test cases before coding, and to draft new work in Tesna first.
+- With `--ci`, `.github/workflows/tesna.yml`, which runs `prove` on every pull request (see below). A workflow that
+  already uses the action is left alone.
+
+`init` only writes what changed, and says which files. `tesna init --dry-run` lists them and writes nothing.
+
+## Check the setup
+
+`tesna doctor` checks everything `check` and `prove` need and says what to do about each problem: the sign-in, the
+project in `tesna.yaml`, the test command, the base branch, the workflow and its `TESNA_TOKEN` secret (through the
+`gh` CLI, when the repository is on GitHub), and the agent files. It also warns when Playwright or e2e does not
+start your app itself, because `prove` runs the tests in two checkouts and each needs its own app. It exits 1 when
+something has to be fixed; warnings do not fail it.
 
 ## Prove
 
@@ -88,6 +100,10 @@ test: npx vitest run {files} --reporter=junit --outputFile={junit}
 key (`tsn_…`) as `TESNA_TOKEN` and it also uploads the results for the pull request's head commit, so results only
 ever come from CI, never from the agent's own word. Each result carries its verdict, so Tesna shows on the story which
 test cases are proven and which prove nothing.
+
+`tesna init --ci` writes this workflow for you, with your package manager's install step and, for Playwright or
+e2e, the step that installs their browsers. Then create a CI key in Tesna (Settings > API keys) and store it with
+`gh secret set TESNA_TOKEN`.
 
 ```yaml
 # .github/workflows/tesna.yml

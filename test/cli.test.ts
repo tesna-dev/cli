@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -116,6 +117,136 @@ test("init for e2e keeps its results folder out of git, once", async () => {
       await rm(join(dir, "tesna.yaml"));
       await capture(() => run(["init"]));
       assert.equal(await readFile(join(dir, ".gitignore"), "utf8"), "node_modules/\n.e2e/\n");
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init --ci adds the workflow once and says how to give it a key", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }), "package-lock.json": "{}" }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci"]));
+      const yml = await readFile(join(dir, ".github", "workflows", "tesna.yml"), "utf8");
+      assert.match(yml, /- run: npm ci\n {6}- uses: tesna-dev\/cli@v0/);
+      assert.match(out, /Wrote tesna\.yaml, AGENTS\.md, \.github\/workflows\/tesna\.yml\./);
+      assert.match(out, /Added \.github\/workflows\/tesna\.yml[\s\S]*Settings > API keys[\s\S]*gh secret set TESNA_TOKEN/);
+      const again = await capture(() => run(["init", "--ci"]));
+      assert.match(again, /Nothing to write: everything is already set up\./);
+      assert.match(again, /\.github\/workflows\/tesna\.yml already runs tesna prove\./);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init --ci leaves a tesna.yml it doesn't recognise alone and says so", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }) }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      await mkdir(join(dir, ".github", "workflows"), { recursive: true });
+      const mine = "on: push\njobs:\n  build:\n    steps:\n      - run: make\n";
+      await writeFile(join(dir, ".github", "workflows", "tesna.yml"), mine);
+      const out = await capture(() => run(["init", "--ci"]));
+      assert.equal(await readFile(join(dir, ".github", "workflows", "tesna.yml"), "utf8"), mine);
+      assert.match(out, /\.github\/workflows\/tesna\.yml is already there and doesn't run tesna prove for this folder, so init left it alone/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init --dry-run lists what it would write and writes nothing", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }) }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci", "--hooks", "--dry-run"]));
+      assert.match(out, /Would write tesna\.yaml, AGENTS\.md, \.claude\/settings\.json, \.github\/workflows\/tesna\.yml\. Nothing was written/);
+      for (const file of ["tesna.yaml", "AGENTS.md", ".claude/settings.json", ".github/workflows/tesna.yml"]) assert.equal(existsSync(join(dir, file)), false, file);
+      const body = JSON.parse(await capture(() => run(["init", "--dry-run", "--json"])));
+      assert.deepEqual(body.would, ["tesna.yaml", "AGENTS.md"]);
+      assert.deepEqual(body.wrote, []);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("--ci and --dry-run are refused by every command but init", async () => {
+  await assert.rejects(run(["todo", "--dry-run"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /only work with init/.test(e.message));
+  await assert.rejects(run(["start", "TES-1", "--ci"]), (e: { code: number }) => e.code === EXIT.usage);
+});
+
+test("init below the folder that has tesna.yaml points there instead of making a second project", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\ntest: node --test {files}\n" }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      await mkdir(join(dir, "src"));
+      process.chdir(join(dir, "src"));
+      await assert.rejects(run(["init", "--ci"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /tesna\.yaml is in \.\.\. Run init there/.test(e.message));
+      assert.equal(existsSync(join(dir, "src", "tesna.yaml")), false);
+      assert.match(await capture(() => run(["doctor"])), /init --ci, from \.\./);
+      await capture(() => run(["init", "--project", "TES"]));
+      assert.equal(existsSync(join(dir, "src", "tesna.yaml")), true);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init without --ci points to it, and --ci outside a git repository is a usage error", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({}, async (dir) => {
+      await assert.rejects(run(["init", "--ci"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /needs a git repository/.test(e.message));
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      assert.match(await capture(() => run(["init"])), /tesna init --ci/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("doctor says what is set up and what to fix", async () => {
+  const server = await fakeTesna();
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { jest: "^29" } }) }, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      let code = 0;
+      const before = await capture(async () => void (code = await run(["doctor"])));
+      assert.equal(code, EXIT.failed);
+      assert.match(before, /✓ Signed in to Tesna \(1 project\)/);
+      assert.match(before, /✗ No tesna\.yaml with a project here\n {4}npx @tesna-dev\/cli init/);
+      assert.match(before, /2 problems to fix\./);
+      await capture(() => run(["init", "--ci", "--hooks"]));
+      await writeFile(join(dir, "playwright.config.ts"), "export default {\n  // webServer: { command: 'npm start' },\n};\n");
+      const pw = "project: TES\ntest: npx playwright test {files} --reporter=junit\n";
+      const jest = await readFile(join(dir, "tesna.yaml"), "utf8");
+      await writeFile(join(dir, "tesna.yaml"), pw);
+      assert.match(await capture(() => run(["doctor"])), /! Playwright doesn't start your app \(no webServer in playwright\.config\)/);
+      await writeFile(join(dir, "playwright.config.ts"), "export default {\n  testMatch: '**/*.spec.ts',\n  webServer: { command: 'npm start', url: 'http://127.0.0.1:3000' }, // starts the app\n  testIgnore: '**/fixtures/**',\n};\n");
+      assert.doesNotMatch(await capture(() => run(["doctor"])), /Playwright doesn't start your app/);
+      await writeFile(join(dir, "tesna.yaml"), jest);
+      const body = JSON.parse(await capture(async () => void (code = await run(["doctor", "--json"]))));
+      assert.equal(code, EXIT.failed);
+      const texts = body.checks.map((c: { level: string; text: string }) => `${c.level}: ${c.text}`);
+      assert.deepEqual(texts, [
+        "ok: Signed in to Tesna (1 project)",
+        "ok: tesna.yaml: project TES",
+        "ok: Test command: Jest",
+        "fail: Jest needs jest-junit to write its report",
+        "warn: No base branch found (origin/main, origin/master, main, master)",
+        "ok: CI: .github/workflows/tesna.yml runs tesna prove",
+        "ok: AGENTS.md tells your agent about Tesna",
+        "ok: Claude Code Stop hook is installed",
+      ]);
+      await mkdir(join(dir, "node_modules", "jest-junit"), { recursive: true });
+      assert.equal(await run(["doctor", "--json"]).then((c) => c, () => -1), EXIT.ok);
     });
   } finally {
     server.close();

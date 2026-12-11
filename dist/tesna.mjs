@@ -3,15 +3,15 @@
 // src/cli.ts
 import { appendFile, chmod, mkdir as mkdir2, readFile as readFile2, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname as dirname3, join as join3, relative, resolve, sep } from "node:path";
-import { existsSync as existsSync2 } from "node:fs";
+import { dirname as dirname4, join as join5, relative as relative2, resolve, sep } from "node:path";
+import { existsSync as existsSync4 } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 // package.json
 var package_default = {
   name: "@tesna-dev/cli",
-  version: "0.5.2",
+  version: "0.6.0",
   description: "Stories and their approved test cases, from your terminal and your coding agent",
   license: "MIT",
   type: "module",
@@ -376,7 +376,7 @@ var RUNNERS = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -385,7 +385,9 @@ var RUNNERS = [
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
     errorIsNoRun: true,
     noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
-    ignore: ".e2e/"
+    ignore: ".e2e/",
+    ci: { dep: "@e2e-dev/web", run: "npx --no-install e2e-web install chromium --with-deps" },
+    node: 24
   },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
@@ -397,6 +399,10 @@ function runnersIn(command) {
   return RUNNERS.map((r) => ({ r, i: command.search(AT.get(r)) })).filter((x) => x.i >= 0).sort((a, b) => a.i - b.i).map((x) => x.r);
 }
 var frameworkOf = (command) => runnersIn(command)[0]?.name;
+function ciSetup(command, deps = {}) {
+  const found = runnersIn(command);
+  return { node: Math.max(22, ...found.map((r) => r.node ?? 0)), steps: found.flatMap((r) => r.ci && (r.ci.dep in deps) ? [r.ci.run] : []) };
+}
 function rulesFor(command) {
   const found = runnersIn(command);
   return {
@@ -555,8 +561,272 @@ ${rows.length - open.length} of ${rows.length} test cases have a passing test. F
   return ok ? EXIT.ok : EXIT.failed;
 }
 
+// src/ci.ts
+import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+var WORKFLOW = ".github/workflows/tesna.yml";
+var read = (path) => {
+  try {
+    return readFileSync2(path, "utf8");
+  } catch {
+    return "";
+  }
+};
+function dependencies(dir) {
+  try {
+    const pkg = JSON.parse(read(join3(dir, "package.json")));
+    return { ...pkg.dependencies, ...pkg.devDependencies };
+  } catch {
+    return {};
+  }
+}
+function manager(root, dir) {
+  const has = (file) => existsSync2(join3(root, dir, file));
+  if (has("bun.lock") || has("bun.lockb"))
+    return { lock: true, setup: ["      - uses: oven-sh/setup-bun@v2"], install: "bun install --frozen-lockfile" };
+  if (has("pnpm-lock.yaml")) {
+    const pinned = /"packageManager"\s*:/.test(read(join3(root, dir, "package.json")));
+    const options = pinned ? dir ? [`          package_json_file: ${yaml(`${dir}/package.json`)}`] : [] : ["          version: latest"];
+    return { lock: true, setup: ["      - uses: pnpm/action-setup@v4", ...options.length ? ["        with:", ...options] : []], install: "pnpm install --frozen-lockfile" };
+  }
+  if (has("yarn.lock"))
+    return { lock: true, setup: ["      - run: corepack enable"], install: has(".yarnrc.yml") ? "yarn install --immutable" : "yarn install --frozen-lockfile" };
+  if (has("package-lock.json"))
+    return { lock: true, setup: [], install: "npm ci" };
+  if (has("package.json"))
+    return { lock: false, setup: [], install: "npm install --no-package-lock" };
+  return;
+}
+var yaml = (value) => /^[\w./-]+$/.test(value) ? value : JSON.stringify(value);
+var folder = (value) => value.trim().replace(/^\.\//, "").replace(/\/+$/, "").replace(/^\.$/, "");
+var DEFAULT_DIR = /^\s*defaults:\s*\n\s*run:\s*\n(?:\s*shell:.*\n)?\s*working-directory:\s*["']?([^"'\n#]+)/m;
+function provedFolders(text) {
+  const lines = text.split(`
+`).filter((line) => line.trim() && !line.trim().startsWith("#"));
+  const start = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+  const top = lines.slice(0, Math.max(start, 0)).join(`
+`);
+  const body = start < 0 ? lines : lines.slice(start + 1);
+  const jobIndent = body.length ? body[0].search(/\S/) : 0;
+  const jobs = [];
+  for (const line of body) {
+    const at = line.search(/\S/);
+    if (start >= 0 && at < jobIndent)
+      break;
+    if (at === jobIndent || !jobs.length)
+      jobs.push([line]);
+    else
+      jobs[jobs.length - 1].push(line);
+  }
+  const workflowDefault = top.match(DEFAULT_DIR)?.[1];
+  return jobs.flatMap((job) => {
+    const defaults = job.join(`
+`).match(DEFAULT_DIR)?.[1] ?? workflowDefault;
+    const steps = [];
+    let indent = -1;
+    for (const line of job) {
+      const at = line.search(/\S/);
+      if (/^\s*- /.test(line)) {
+        steps.push(line);
+        indent = at;
+      } else if (indent >= 0 && at > indent)
+        steps[steps.length - 1] += `
+${line}`;
+      else
+        indent = -1;
+    }
+    return steps.flatMap((step) => {
+      const action = /uses:\s*["']?tesna-dev\/cli@/.test(step);
+      if (!action && !/@tesna-dev\/cli\S*\s+prove\b/.test(step))
+        return [];
+      const own = step.match(/working-directory:\s*["']?([^"'\n#]+)/)?.[1];
+      if (own !== undefined)
+        return [folder(own)];
+      if (action)
+        return [""];
+      return [folder(step.match(/\bcd\s+["']?([^\s"'&;]+)/)?.[1] ?? defaults ?? "")];
+    });
+  });
+}
+function tesnaWorkflow(root, sub = "") {
+  const dir = join3(root, ".github", "workflows");
+  try {
+    const file = readdirSync(dir).find((name) => /\.ya?ml$/.test(name) && provedFolders(read(join3(dir, name))).includes(folder(sub)));
+    return file ? `.github/workflows/${file}` : undefined;
+  } catch {
+    return;
+  }
+}
+function workflowPath(root, sub) {
+  const names = [WORKFLOW, ...sub ? [`.github/workflows/tesna-${sub.replace(/[^\w.-]+/g, "-")}.yml`] : []];
+  return names.find((name) => !existsSync2(join3(root, name)));
+}
+function workflow(root, sub, test) {
+  const dirs = [...new Set(["", sub])];
+  const locked = dirs.filter((d) => manager(root, d)?.lock);
+  const workspaces = /"workspaces"\s*:/.test(read(join3(root, "package.json"))) || existsSync2(join3(root, "pnpm-workspace.yaml"));
+  const bare = dirs.filter((d) => manager(root, d));
+  const unlocked = workspaces || !bare.includes(sub) ? bare.slice(0, 1) : [sub];
+  const installs = (locked.length ? locked : unlocked).map((d) => ({ dir: d, pm: manager(root, d) }));
+  const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join3(root, sub)) });
+  const inDir = (d, indent = "        ") => d ? [`${indent}working-directory: ${yaml(d)}`] : [];
+  const setup = [...new Set(installs.map((i) => i.pm.setup.join(`
+`)).filter(Boolean))].flatMap((block) => block.split(`
+`));
+  return [
+    "name: Tesna prove",
+    "on: pull_request",
+    "jobs:",
+    "  prove:",
+    "    runs-on: ubuntu-latest",
+    "    permissions:",
+    "      contents: read",
+    "      statuses: write",
+    "      pull-requests: write",
+    "    steps:",
+    "      - uses: actions/checkout@v4",
+    ...installs.length ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...setup] : [],
+    ...installs.flatMap((i) => [`      - run: ${i.pm.install}`, ...inDir(i.dir)]),
+    ...steps.flatMap((step) => [`      - run: ${step}`, ...inDir(sub)]),
+    "      - uses: tesna-dev/cli@v0",
+    "        with:",
+    "          token: ${{ secrets.TESNA_TOKEN }}",
+    ...inDir(sub, "          "),
+    ""
+  ].join(`
+`);
+}
+
+// src/doctor.ts
+import { execFile as execFile2 } from "node:child_process";
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { dirname as dirname3, join as join4, relative } from "node:path";
+import { promisify as promisify2 } from "node:util";
+var exec2 = promisify2(execFile2);
+var CLI2 = "npx @tesna-dev/cli";
+async function secretIsSet(root) {
+  try {
+    if (!/github\.com/.test(await git(["remote", "get-url", "origin"], root)))
+      return;
+    const { stdout } = await exec2("gh", ["secret", "list", "--json", "name", "-q", ".[].name"], { cwd: root, timeout: 1e4 });
+    return stdout.split(`
+`).includes("TESNA_TOKEN");
+  } catch {
+    return;
+  }
+}
+async function checks() {
+  const out = [];
+  const add = (level, text, fix) => out.push({ level, text, fix });
+  let projects;
+  try {
+    projects = await listProjects();
+    add("ok", `Signed in to Tesna (${projects.length} project${projects.length === 1 ? "" : "s"})`);
+  } catch (e) {
+    add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI2} login`);
+  }
+  const { config, dir, sub } = await findConfig();
+  const root = gitRoot();
+  const code = (text) => text.split(`
+`).filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join(`
+`);
+  const installed = (name) => [dir, ...root ? [root] : []].some((d) => {
+    if (existsSync3(join4(d, "node_modules", name)))
+      return true;
+    try {
+      const pkg = JSON.parse(readFileSync3(join4(d, "package.json"), "utf8"));
+      return name in { ...pkg.dependencies, ...pkg.devDependencies };
+    } catch {
+      return false;
+    }
+  });
+  if (!config.project)
+    add("fail", "No tesna.yaml with a project here", `${CLI2} init`);
+  else if (projects && !projects.some((p) => p.key.toLowerCase() === config.project.toLowerCase())) {
+    add("fail", `tesna.yaml names project ${config.project}, which this workspace doesn't have`, `Projects: ${projects.map((p) => p.key).join(", ") || "none"}. Fix the project line, or sign in to the other workspace.`);
+  } else
+    add("ok", `tesna.yaml: project ${config.project}`);
+  const test = config.test ?? "";
+  const runner = frameworkOf(test);
+  if (!test)
+    add("fail", "tesna.yaml has no test command, so check and prove can't run", `${CLI2} init detects it, or add a test line with {files} and {junit}`);
+  else {
+    add("ok", `Test command: ${runner ?? "your own command"}`);
+    if (!test.includes("{files}"))
+      add("warn", "The test command has no {files}, so every run runs every test", "Add {files} where the test files go");
+    if (runner === "Jest" && !installed("jest-junit"))
+      add("fail", "Jest needs jest-junit to write its report", "npm install -D jest-junit");
+    if (runner === "e2e") {
+      const report = e2eReport(dir);
+      const e2eDir = report ? dirname3(dirname3(report)) : undefined;
+      const configText = e2eDir ? (await Promise.all(["ts", "mts", "js", "mjs"].map((ext) => readText(join4(e2eDir, `e2e.config.${ext}`))))).find((t) => t !== null) : undefined;
+      if (!configText)
+        add("warn", "No e2e.config found from here", "Run npx e2e init, or run tesna from the folder that has it");
+      else if (!/\bcommand\s*:/.test(code(configText)))
+        add("warn", "e2e doesn't start your app (no app.command in e2e.config)", "prove runs the tests in two checkouts. Add app.command so each one starts its own app");
+      const ignored = e2eDir ? await git(["check-ignore", "-q", ".e2e/junit.xml"], e2eDir).then(() => true, () => false) : true;
+      if (!ignored)
+        add("warn", "git doesn't ignore .e2e/, so check leaves files that stop prove", "Add .e2e/ to .gitignore");
+    }
+    if (runner === "Playwright") {
+      const configText = (await Promise.all(["ts", "mts", "js", "mjs", "cjs"].map((ext) => readText(join4(dir, `playwright.config.${ext}`))))).find((t) => t !== null);
+      if (configText && !/\bwebServer\s*:/.test(code(configText)))
+        add("warn", "Playwright doesn't start your app (no webServer in playwright.config)", "prove runs the tests in two checkouts. Add webServer so each one starts its own app");
+    }
+  }
+  if (!root)
+    add("fail", "Not inside a git repository", "prove compares two commits: run git init and commit your work");
+  else {
+    const base = await baseRef().catch(() => {
+      return;
+    });
+    if (base)
+      add("ok", `git: base branch ${base}`);
+    else
+      add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
+    const workflow2 = tesnaWorkflow(root, sub);
+    if (!workflow2)
+      add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI2} init --ci${dir === process.cwd() ? "" : `, from ${relative(process.cwd(), dir) || "."}`}`);
+    else {
+      add("ok", `CI: ${workflow2} runs tesna prove`);
+      const secret = await secretIsSet(root);
+      if (secret === false)
+        add("warn", "No TESNA_TOKEN among the repository's secrets", "If it isn't an organization or environment secret either: create a CI key in Tesna (Settings > API keys), then gh secret set TESNA_TOKEN");
+      else if (secret)
+        add("ok", "CI: the TESNA_TOKEN secret is set");
+    }
+  }
+  const agents = await readText(join4(dir, "AGENTS.md")) ?? "";
+  if (/^## Tesna\s*$/m.test(agents))
+    add("ok", "AGENTS.md tells your agent about Tesna");
+  else
+    add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI2} init`);
+  const settings = root && existsSync3(join4(root, ".claude", "settings.json")) ? await readText(join4(root, ".claude", "settings.json")) ?? "" : "";
+  if (settings.includes("check --hook"))
+    add("ok", "Claude Code Stop hook is installed");
+  return out;
+}
+async function doctor(json) {
+  const all = await checks();
+  const ok = all.every((c) => c.level !== "fail");
+  if (json)
+    console.log(JSON.stringify({ ok, checks: all }, null, 2));
+  else {
+    const glyph = { ok: "✓", warn: "!", fail: "✗" };
+    for (const c of all) {
+      console.log(`${glyph[c.level]} ${c.text}`);
+      if (c.fix)
+        console.log(`    ${c.fix}`);
+    }
+    const count = (level) => all.filter((c) => c.level === level).length;
+    console.log(`
+${ok ? count("warn") ? `Ready, with ${count("warn")} thing${count("warn") === 1 ? "" : "s"} worth a look.` : "Everything is set up." : `${count("fail")} problem${count("fail") === 1 ? "" : "s"} to fix.`}`);
+  }
+  return ok ? EXIT.ok : EXIT.failed;
+}
+
 // src/github.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 var marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 function statusDescription(r) {
   const t = tally(r.verdicts);
@@ -592,7 +862,7 @@ async function attempt(what, permission, fn) {
 }
 function pullRequestNumber(env) {
   try {
-    const n = JSON.parse(readFileSync2(env.GITHUB_EVENT_PATH ?? "", "utf8")).pull_request?.number;
+    const n = JSON.parse(readFileSync4(env.GITHUB_EVENT_PATH ?? "", "utf8")).pull_request?.number;
     return Number.isInteger(n) ? n : undefined;
   } catch {
     return;
@@ -772,15 +1042,20 @@ function tamperFlags(diff, keys) {
 // src/cli.ts
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
 var DEFAULT_URL = "https://app.tesna.dev";
-var configPath = () => join3(process.env.XDG_CONFIG_HOME || join3(homedir(), ".config"), "tesna", "config.json");
+var configPath = () => join5(process.env.XDG_CONFIG_HOME || join5(homedir(), ".config"), "tesna", "config.json");
 var HELP = `tesna: stories and their approved test cases, from your terminal and your agent
 
 Usage: tesna <command> [options]
 
 Commands:
-  init [--hooks]       Sign in, pick the project, write tesna.yaml (project and test command) and add a
+  init [--hooks] [--ci]
+                       Sign in, pick the project, write tesna.yaml (project and test command) and add a
                        Tesna section to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that blocks "done" until the agreed tests pass
+                       .claude/settings.json that blocks "done" until the agreed tests pass. With --ci,
+                       also add a GitHub Actions workflow that runs prove on every pull request. With
+                       --dry-run, list what it would write and write nothing
+  doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
+                       agent files. Says what to fix for each problem
   login [token]        Sign in through your browser (or save an agent token you already have)
   todo                 Stories in To Do, ready to work on
   story <KEY>          A story with its acceptance criteria and test cases
@@ -805,6 +1080,8 @@ Options:
   --framework <name>   Test framework for link (default guessed from tesna.yaml's test command)
   --hook               Run check as an agent Stop hook (see check)
   --hooks              With init, add the Stop hook to .claude/settings.json
+  --ci                 With init, add .github/workflows/tesna.yml
+  --dry-run            With init, list the files it would write and write nothing
   --help               Show help
   --version            Show the installed version
 
@@ -848,7 +1125,7 @@ async function readConfig() {
   }
 }
 async function saveConfig(config) {
-  await mkdir2(dirname3(configPath()), { recursive: true });
+  await mkdir2(dirname4(configPath()), { recursive: true });
   await writeFile2(configPath(), `${JSON.stringify(config, null, 2)}
 `, { mode: 384 });
   await chmod(configPath(), 384);
@@ -1036,10 +1313,15 @@ async function findRunner() {
     return;
   }
 }
-async function init(project, json, hooks) {
+async function init(project, json, opts) {
   if (!(await settings()).token)
     await login(undefined);
-  const existing = await readText("tesna.yaml") ?? "";
+  const here = await readText("tesna.yaml");
+  const above = here === null ? await findConfig() : undefined;
+  if (above?.config.project && !project) {
+    throw new CliError(`tesna.yaml is in ${relative2(process.cwd(), above.dir) || "."}. Run init there, or pass --project to set up another project in this folder.`, EXIT.usage);
+  }
+  const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
   const projects = await listProjects();
@@ -1060,54 +1342,97 @@ async function init(project, json, hooks) {
       throw new CliError("No such project.", EXIT.usage);
   }
   const runner = config.test ? undefined : await findRunner();
-  const yaml = setYamlKey(existing, "project", picked.key);
-  await writeFile2("tesna.yaml", runner ? `${yaml.trimEnd()}
+  const test = config.test ?? runner?.test ?? null;
+  const root = gitRoot();
+  const writes = [];
+  const put = async (path, text) => {
+    if (await readText(path) !== text)
+      writes.push({ path, text });
+  };
+  const yaml2 = setYamlKey(existing, "project", picked.key);
+  await put("tesna.yaml", runner ? `${yaml2.trimEnd()}
 test: ${runner.test}
-` : yaml);
-  if (process.env.TESNA_URL)
-    await saveConfig({ ...await readConfig(), url: (await settings()).url });
-  const ignored = runner?.ignore ? await ignore(runner.ignore) : undefined;
-  const files = ["AGENTS.md"];
-  if (await readText("CLAUDE.md") !== null)
-    files.push("CLAUDE.md");
-  for (const f of files)
-    await writeFile2(f, withAgentsSection(await readText(f) ?? ""));
+` : yaml2);
+  for (const f of ["AGENTS.md", ...await readText("CLAUDE.md") !== null ? ["CLAUDE.md"] : []])
+    await put(f, withAgentsSection(await readText(f) ?? ""));
+  const ignored = runner?.ignore ? await ignoreLine(runner.ignore) : undefined;
+  if (ignored)
+    writes.push(ignored);
   let hookFile;
-  if (hooks) {
-    const path = join3(gitRoot() ?? process.cwd(), ".claude", "settings.json");
+  if (opts.hooks) {
+    const path = join5(root ?? process.cwd(), ".claude", "settings.json");
     const next = withStopHook(await readText(path) ?? "");
-    if (next) {
-      await mkdir2(dirname3(path), { recursive: true });
-      await writeFile2(path, next);
-    }
-    hookFile = { file: relative(process.cwd(), path).split(sep).join("/"), added: next !== null };
+    if (next)
+      writes.push({ path, text: next });
+    hookFile = { file: shown(path), added: next !== null };
   }
-  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...ignored ? [ignored] : [], ...hookFile?.added ? [hookFile.file] : []], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+  const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
+  const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
+  let ci;
+  if (opts.ci) {
+    if (!root)
+      throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+    const path = existingWorkflow ? undefined : workflowPath(root, sub);
+    if (path)
+      writes.push({ path: join5(root, path), text: workflow(root, sub, test ?? "") });
+    ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
+  }
+  if (!opts.dryRun) {
+    for (const w of writes) {
+      await mkdir2(dirname4(resolve(w.path)), { recursive: true });
+      await writeFile2(w.path, w.text);
+    }
+    if (process.env.TESNA_URL)
+      await saveConfig({ ...await readConfig(), url: (await settings()).url });
+  }
+  const names = writes.map((w) => shown(w.path));
+  return {
+    project: picked.key,
+    wrote: opts.dryRun ? [] : names,
+    would: opts.dryRun ? names : undefined,
+    hooks: hookFile,
+    ci,
+    ciHint: !opts.ci && Boolean(root) && !existingWorkflow,
+    url: (await settings()).url,
+    test,
+    runner: runner?.name,
+    needs: runner?.needs
+  };
 }
-async function ignore(folder) {
+var shown = (path) => relative2(process.cwd(), resolve(path)).split(sep).join("/");
+async function ignoreLine(folder2) {
   const report = e2eReport(process.cwd());
-  const dir = report ? dirname3(dirname3(report)) : process.cwd();
+  const dir = report ? dirname4(dirname4(report)) : process.cwd();
   try {
-    await git(["check-ignore", "-q", join3(folder, "junit.xml")], dir);
+    await git(["check-ignore", "-q", join5(folder2, "junit.xml")], dir);
     return;
   } catch (e) {
     if (e.code !== 1)
       return;
   }
-  const file = join3(dir, ".gitignore");
-  const text = await readText(file) ?? "";
-  await writeFile2(file, `${text}${text && !text.endsWith(`
+  const path = join5(dir, ".gitignore");
+  const text = await readText(path) ?? "";
+  return { path, text: `${text}${text && !text.endsWith(`
 `) ? `
-` : ""}${folder}
-`);
-  return relative(process.cwd(), file).split(sep).join("/");
+` : ""}${folder2}
+` };
 }
 function printInit(res) {
-  console.log(`Project ${res.project}. Wrote ${res.wrote.join(", ")}.`);
+  const names = res.would ?? res.wrote;
+  const verb = res.would ? "Would write" : "Wrote";
+  console.log(`Project ${res.project}. ${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     console.log(res.hooks.added ? `
-Added a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.` : `
+${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.` : `
 ${res.hooks.file} already has the Tesna Stop hook.`);
+  }
+  if (res.ci) {
+    console.log(res.ci.added ? `
+${res.would ? "Would add" : "Added"} ${res.ci.file}: it runs tesna prove on every pull request. It needs a CI key:
+` + `  1. Create one in Tesna under Settings > API keys (${res.url})
+` + "  2. Store it as a repository secret:  gh secret set TESNA_TOKEN" : res.ci.inTheWay ? `
+${res.ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).` : `
+${res.ci.file} already runs tesna prove.`);
   }
   if (res.runner)
     console.log(`
@@ -1120,6 +1445,8 @@ Change the test line in tesna.yaml if your tests run another way.`);
     console.log(`
 No test runner found. Before tesna prove, add your test command to tesna.yaml, e.g.
 ${TEST_EXAMPLES}`);
+  if (res.ciHint)
+    console.log("\nTo prove every pull request in CI, run `tesna init --ci`. Check the setup any time with `tesna doctor`.");
   console.log(`
 Next: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.
 ` + "See what's ready to build with `tesna todo`.");
@@ -1133,11 +1460,11 @@ function gitRoot() {
 }
 async function findConfig() {
   const root = gitRoot();
-  for (let dir = process.cwd();; dir = dirname3(dir)) {
-    const text = await readText(join3(dir, "tesna.yaml"));
+  for (let dir = process.cwd();; dir = dirname4(dir)) {
+    const text = await readText(join5(dir, "tesna.yaml"));
     if (text !== null)
-      return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
-    if (dir === root || dirname3(dir) === dir)
+      return { config: parseYaml(text), dir, sub: root ? relative2(root, dir).split(sep).join("/") : "" };
+    if (dir === root || dirname4(dir) === dir)
       return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
@@ -1183,6 +1510,8 @@ async function run(argv) {
       base: { type: "string" },
       hook: { type: "boolean" },
       hooks: { type: "boolean" },
+      ci: { type: "boolean" },
+      "dry-run": { type: "boolean" },
       env: { type: "string" },
       framework: { type: "string" },
       version: { type: "boolean" }
@@ -1199,6 +1528,8 @@ async function run(argv) {
     console.log(HELP);
     return command || values.help ? EXIT.ok : EXIT.usage;
   }
+  if ((values.ci || values["dry-run"]) && command !== "init")
+    throw new CliError("--ci and --dry-run only work with init.", EXIT.usage);
   switch (command) {
     case "login": {
       const res = await login(arg);
@@ -1206,10 +1537,12 @@ async function run(argv) {
       return EXIT.ok;
     }
     case "init": {
-      const res = await init(values.project, json, Boolean(values.hooks));
+      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun: Boolean(values["dry-run"]) });
       out(res, () => printInit(res));
       return EXIT.ok;
     }
+    case "doctor":
+      return doctor(json);
     case "todo": {
       const project = values.project ?? await projectFromYaml();
       const res = await callTool("list_todo_stories", project ? { project } : {});
@@ -1242,12 +1575,12 @@ async function run(argv) {
       const file = positionals[2];
       if (!arg || !file)
         throw new CliError("Usage: tesna link <TEST_KEY> <file> [--framework <name>]", EXIT.usage);
-      if (!existsSync2(file))
+      if (!existsSync4(file))
         throw new CliError(`No file ${file}`, EXIT.usage);
       const framework = values.framework ?? frameworkOf((await findConfig()).config.test ?? "");
       if (!framework)
         throw new CliError("Can't tell the test framework: pass --framework, e.g. --framework Playwright", EXIT.usage);
-      const path = relative(gitRoot() ?? process.cwd(), resolve(file)).split(sep).join("/");
+      const path = relative2(gitRoot() ?? process.cwd(), resolve(file)).split(sep).join("/");
       const res = await callTool("link_automation", { test_key: arg, file_path: path, framework });
       out(res, () => console.log(String(res.message ?? `Linked ${arg} to ${path}.`)));
       return EXIT.ok;

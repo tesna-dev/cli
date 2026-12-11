@@ -374,13 +374,13 @@ export function summaryMarkdown(r: Result) {
   ].join("\n");
 }
 
-type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; ignore?: string };
+type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; ignore?: string; ci?: { dep: string; run: string }; node?: number };
 
 const RUNNERS: Runner[] = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -390,6 +390,8 @@ const RUNNERS: Runner[] = [
     errorIsNoRun: true,
     noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
     ignore: ".e2e/",
+    ci: { dep: "@e2e-dev/web", run: "npx --no-install e2e-web install chromium --with-deps" },
+    node: 24,
   },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
@@ -407,6 +409,11 @@ function runnersIn(command: string) {
 }
 
 export const frameworkOf = (command: string) => runnersIn(command)[0]?.name;
+
+export function ciSetup(command: string, deps: Record<string, string> = {}) {
+  const found = runnersIn(command);
+  return { node: Math.max(22, ...found.map((r) => r.node ?? 0)), steps: found.flatMap((r) => (r.ci && r.ci.dep in deps ? [r.ci.run] : [])) };
+}
 
 export function rulesFor(command: string): Rules {
   const found = runnersIn(command);
