@@ -28,7 +28,10 @@ export function setYamlKey(text: string, key: string, value: string) {
   return `${line}\n${text}`;
 }
 
-export type Outcome = "passed" | "failed" | "skipped";
+export type Outcome = "passed" | "failed" | "errored" | "skipped";
+
+const RANK: Record<Outcome, number> = { failed: 3, errored: 2, passed: 1, skipped: 0 };
+const worse = (a: Outcome | undefined, b: Outcome) => (a !== undefined && RANK[a] >= RANK[b] ? a : b);
 
 const unescapeXml = (s: string) =>
   s.replace(/&#x([0-9a-f]+);|&#(\d+);|&(quot|lt|gt|amp|apos);/gi, (_, hex, dec, name) =>
@@ -51,12 +54,11 @@ export function parseJUnit(xml: string, failures?: Map<string, string>) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const outcome: Outcome = /<(failure|error)\b/.test(body) ? "failed" : /<skipped\b/.test(body) ? "skipped" : "passed";
-    const message = failures && outcome === "failed" ? failureText(body) : "";
+    const outcome: Outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? "errored" : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key) continue;
-      const prev = results.get(key);
-      if (prev !== "failed") results.set(key, prev === "passed" && outcome !== "failed" ? "passed" : outcome);
+      results.set(key, worse(results.get(key), outcome));
       if (message && !failures?.has(key)) failures?.set(key, message);
     }
   }
@@ -93,8 +95,7 @@ export function find(results: Map<string, Outcome>, c: Case) {
   let found: Outcome | undefined;
   for (const [name, outcome] of key ? results : []) {
     if (generated ? !keysIn(name).includes(key!) : name !== c.test_key) continue;
-    if (outcome === "failed") return outcome;
-    if (found !== "passed") found = outcome;
+    found = worse(found, outcome);
   }
   return found ?? results.get(c.title.trim());
 }
@@ -105,18 +106,21 @@ export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<st
     const b = find(before, c) ?? "missing";
     const a = find(after, c) ?? "missing";
     if (a === "missing" || a === "skipped") return { ...c, verdict: "not_run", before: b, after: a };
-    if (a === "failed") return { ...c, verdict: "fails", before: b, after: a };
+    if (a === "failed" || a === "errored") return { ...c, verdict: "fails", before: b, after: a };
     const verdict = b === "failed" ? "proven" : c.guard ? "guard" : b === "passed" ? "proves_nothing" : "no_baseline";
     return { ...c, verdict, before: b, after: a };
   });
 }
 
-export function withFailures(verdicts: Verdict[], failures: Map<string, string>): Verdict[] {
+export function withFailures(verdicts: Verdict[], failures: Map<string, string>, baseFailures = new Map<string, string>()): Verdict[] {
   return verdicts.map((v) => {
-    if (v.verdict !== "fails") return v;
+    const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
+    if (v.verdict !== "fails" && !erroredBefore) return v;
+    const from = erroredBefore ? baseFailures : failures;
     const key = v.test_key;
-    const message = (key && failures.get(key)) || failures.get(v.title.trim()) || [...failures].find(([name]) => key && mentions(name, key))?.[1];
-    return message ? { ...v, message } : v;
+    const text = (key && from.get(key)) || from.get(v.title.trim()) || [...from].find(([name]) => key && mentions(name, key))?.[1];
+    if (erroredBefore) return { ...v, message: `Without your change the test errored before it could check anything${text ? `:\n${text}` : "."}` };
+    return text ? { ...v, message: text } : v;
   });
 }
 
@@ -212,6 +216,8 @@ async function checkout(commit: string, root: string, sub: string, overlay: { pa
   return dir;
 }
 
+const KNOWN_REPORTS = [".e2e/junit.xml"];
+
 export async function runTests(
   dir: string,
   template: string,
@@ -221,15 +227,17 @@ export async function runTests(
   junit = join(dir, ".tesna-junit.xml"),
 ) {
   await shell(testCommand(template, files, junit), dir, quiet, {
+    TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
   });
-  try {
-    return parseJUnit(await readFile(junit, "utf8"), failures);
-  } catch {
-    return new Map<string, Outcome>();
+  for (const path of [junit, ...KNOWN_REPORTS.map((p) => join(dir, p))]) {
+    try {
+      return parseJUnit(await readFile(path, "utf8"), failures);
+    } catch {}
   }
+  return new Map<string, Outcome>();
 }
 
 export async function proveCommit(opts: {
@@ -267,11 +275,12 @@ export async function proveCommit(opts: {
     const afterDir = await checkout(head, root, opts.sub, [], opts.install);
     dirs.push(afterDir);
     opts.onPhase?.("Without your change: running the tests (1 of 2)");
-    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true);
+    const baseFailures = new Map<string, string>();
+    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true, baseFailures);
     opts.onPhase?.("With your change: running the tests (2 of 2)");
     const failures = new Map<string, string>();
     const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
-    return { root, head, mergeBase, changed, before, after, failures, testDiff, refs: `${branch}\n${log}` };
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, refs: `${branch}\n${log}` };
   } finally {
     for (const d of dirs) await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
@@ -344,6 +353,7 @@ const RUNNERS: Runner[] = [
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "e2e run", name: "e2e", dep: "e2e", test: "npx e2e run {files} --reporter junit --retries 0" },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },

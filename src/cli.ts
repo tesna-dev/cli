@@ -541,7 +541,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
       cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
     }
   }
-  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures);
+  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = automated.length > 0 && automated.every(isOk);
@@ -558,7 +558,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
       body: JSON.stringify({
         results: reportable.map((v) => ({
           key: v.test_key,
-          status: isOk(v) || v.after !== "passed" ? v.after : "skipped",
+          status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
           message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
           proof: v.verdict,
         })),

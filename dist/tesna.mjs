@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 // package.json
 var package_default = {
   name: "@tesna-dev/cli",
-  version: "0.5.1",
+  version: "0.5.2",
   description: "Stories and their approved test cases, from your terminal and your coding agent",
   license: "MIT",
   type: "module",
@@ -83,6 +83,8 @@ function setYamlKey(text, key, value) {
   return `${line}
 ${text}`;
 }
+var RANK = { failed: 3, errored: 2, passed: 1, skipped: 0 };
+var worse = (a, b) => a !== undefined && RANK[a] >= RANK[b] ? a : b;
 var unescapeXml = (s) => s.replace(/&#x([0-9a-f]+);|&#(\d+);|&(quot|lt|gt|amp|apos);/gi, (_, hex, dec, name) => name ? { quot: '"', lt: "<", gt: ">", amp: "&", apos: "'" }[name.toLowerCase()] : String.fromCodePoint(parseInt(hex ?? dec, hex ? 16 : 10)));
 function failureText(body) {
   const m = body.match(/<(?:failure|error)\b((?:[^>"]|"[^"]*")*?)(?:\/>|>([\s\S]*?)<\/(?:failure|error)>)/);
@@ -101,14 +103,12 @@ function parseJUnit(xml, failures) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
-    const outcome = /<(failure|error)\b/.test(body) ? "failed" : /<skipped\b/.test(body) ? "skipped" : "passed";
-    const message = failures && outcome === "failed" ? failureText(body) : "";
+    const outcome = /<failure\b/.test(body) ? "failed" : /<error\b/.test(body) ? "errored" : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
         continue;
-      const prev = results.get(key);
-      if (prev !== "failed")
-        results.set(key, prev === "passed" && outcome !== "failed" ? "passed" : outcome);
+      results.set(key, worse(results.get(key), outcome));
       if (message && !failures?.has(key))
         failures?.set(key, message);
     }
@@ -126,10 +126,7 @@ function find(results, c) {
   for (const [name, outcome] of key ? results : []) {
     if (generated ? !keysIn(name).includes(key) : name !== c.test_key)
       continue;
-    if (outcome === "failed")
-      return outcome;
-    if (found !== "passed")
-      found = outcome;
+    found = worse(found, outcome);
   }
   return found ?? results.get(c.title.trim());
 }
@@ -141,19 +138,24 @@ function judge(cases, before, after) {
     const a = find(after, c) ?? "missing";
     if (a === "missing" || a === "skipped")
       return { ...c, verdict: "not_run", before: b, after: a };
-    if (a === "failed")
+    if (a === "failed" || a === "errored")
       return { ...c, verdict: "fails", before: b, after: a };
     const verdict = b === "failed" ? "proven" : c.guard ? "guard" : b === "passed" ? "proves_nothing" : "no_baseline";
     return { ...c, verdict, before: b, after: a };
   });
 }
-function withFailures(verdicts, failures) {
+function withFailures(verdicts, failures, baseFailures = new Map) {
   return verdicts.map((v) => {
-    if (v.verdict !== "fails")
+    const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
+    if (v.verdict !== "fails" && !erroredBefore)
       return v;
+    const from = erroredBefore ? baseFailures : failures;
     const key = v.test_key;
-    const message = key && failures.get(key) || failures.get(v.title.trim()) || [...failures].find(([name]) => key && mentions(name, key))?.[1];
-    return message ? { ...v, message } : v;
+    const text = key && from.get(key) || from.get(v.title.trim()) || [...from].find(([name]) => key && mentions(name, key))?.[1];
+    if (erroredBefore)
+      return { ...v, message: `Without your change the test errored before it could check anything${text ? `:
+${text}` : "."}` };
+    return text ? { ...v, message: text } : v;
   });
 }
 var LABEL = {
@@ -242,17 +244,20 @@ async function checkout(commit, root, sub, overlay, install) {
   }
   return dir;
 }
+var KNOWN_REPORTS = [".e2e/junit.xml"];
 async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
   await shell(testCommand(template, files, junit), dir, quiet, {
+    TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit
   });
-  try {
-    return parseJUnit(await readFile(junit, "utf8"), failures);
-  } catch {
-    return new Map;
+  for (const path of [junit, ...KNOWN_REPORTS.map((p) => join(dir, p))]) {
+    try {
+      return parseJUnit(await readFile(path, "utf8"), failures);
+    } catch {}
   }
+  return new Map;
 }
 async function proveCommit(opts) {
   const root = await git(["rev-parse", "--show-toplevel"]);
@@ -280,11 +285,12 @@ async function proveCommit(opts) {
     const afterDir = await checkout(head, root, opts.sub, [], opts.install);
     dirs.push(afterDir);
     opts.onPhase?.("Without your change: running the tests (1 of 2)");
-    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true);
+    const baseFailures = new Map;
+    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true, baseFailures);
     opts.onPhase?.("With your change: running the tests (2 of 2)");
     const failures = new Map;
     const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
-    return { root, head, mergeBase, changed, before, after, failures, testDiff, refs: `${branch}
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, refs: `${branch}
 ${log}` };
   } finally {
     for (const d of dirs)
@@ -354,6 +360,7 @@ var RUNNERS = [
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit" },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}" },
   { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit" },
+  { word: "e2e run", name: "e2e", dep: "e2e", test: "npx e2e run {files} --reporter junit --retries 0" },
   { word: "cypress", name: "Cypress" },
   { word: "pytest", name: "pytest" },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}" },
@@ -596,7 +603,7 @@ var WORDS = {
 var ADVICE = {
   proves_nothing: "make it fail first, or have a person mark it as a guard",
   fails: "fix the code, not the test case",
-  no_baseline: "the test file may crash on the base commit",
+  no_baseline: "it must run on the base commit and fail there: the file may crash, or the app may not start",
   not_run: "put the test key in the test's name, or run with --verbose",
   not_automated: "write the test, then run tesna link <TEST_KEY> <file>"
 };
@@ -1267,7 +1274,7 @@ async function proveWith(keys, values, json, live) {
       cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
     }
   }
-  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures);
+  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = automated.length > 0 && automated.every(isOk);
@@ -1283,7 +1290,7 @@ async function proveWith(keys, values, json, live) {
       body: JSON.stringify({
         results: reportable.map((v) => ({
           key: v.test_key,
-          status: isOk(v) || v.after !== "passed" ? v.after : "skipped",
+          status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
           message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
           proof: v.verdict
         }))

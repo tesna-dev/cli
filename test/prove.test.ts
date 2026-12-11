@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { detectRunner, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -153,6 +153,41 @@ test("keeps the first lines of each failure message, decoded and without colour 
   assert.equal(long.length, 12);
   assert.equal(long[0], "boom");
   assert.deepEqual([...parseJUnit(xml)], [...results]);
+});
+
+test("a test that errors without the change is not proof", () => {
+  const xml = (tag: string) => `<testsuite><testcase name="che-9.balance shows"><${tag} message="browser closed"/></testcase></testsuite>`;
+  const cases = [{ story: "CHE-9", title: "Balance shows", test_key: "che-9.balance" }];
+  const passed = parseJUnit(`<testsuite><testcase name="che-9.balance shows"/></testsuite>`);
+  const baseFailures = new Map<string, string>();
+  const errored = parseJUnit(xml("error"), baseFailures);
+  assert.equal(errored.get("che-9.balance shows"), "errored");
+  const [v] = withFailures(judge(cases, errored, passed), new Map(), baseFailures);
+  assert.equal(v.verdict, "no_baseline");
+  assert.equal(v.before, "errored");
+  assert.match(v.message!, /errored before it could check anything:\nbrowser closed/);
+  assert.equal(judge(cases, parseJUnit(xml("failure")), passed)[0].verdict, "proven");
+  assert.equal(judge(cases, passed, errored)[0].verdict, "fails");
+  assert.equal(judge([{ ...cases[0], guard: true }], errored, passed)[0].verdict, "guard");
+});
+
+test("a failure on one target outranks an error or a pass on another", () => {
+  const xml = `<testsuite>
+    <testcase name="che-9.balance shows [chromium]"/>
+    <testcase name="che-9.balance shows [webkit]"><error message="crashed"/></testcase>
+    <testcase name="che-9.total shows [chromium]"><error message="crashed"/></testcase>
+    <testcase name="che-9.total shows [webkit]"><failure message="expected 2"/></testcase>
+  </testsuite>`;
+  const results = parseJUnit(xml);
+  const c = (key: string) => ({ story: "CHE-9", title: key, test_key: key });
+  assert.equal(find(results, c("che-9.balance")), "errored");
+  assert.equal(find(results, c("che-9.total")), "failed");
+});
+
+test("detects e2e by its dependency, not by the word in a script", () => {
+  assert.equal(detectRunner({ devDependencies: { e2e: "0.26.1" } })?.name, "e2e");
+  assert.equal(detectRunner({ scripts: { test: "vitest run && npm run test:e2e" }, devDependencies: { vitest: "3", e2e: "0.26.1" } })?.name, "Vitest");
+  assert.equal(detectRunner({ scripts: { test: "playwright test e2e/" }, devDependencies: { "@playwright/test": "1" } })?.name, "Playwright");
 });
 
 test("a failing test case carries the message of the test that failed", () => {

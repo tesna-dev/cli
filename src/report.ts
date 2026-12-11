@@ -15,7 +15,7 @@ const WORDS: Record<Kind, string> = {
 const ADVICE: Partial<Record<Kind, string>> = {
   proves_nothing: "make it fail first, or have a person mark it as a guard",
   fails: "fix the code, not the test case",
-  no_baseline: "the test file may crash on the base commit",
+  no_baseline: "it must run on the base commit and fail there: the file may crash, or the app may not start",
   not_run: "put the test key in the test's name, or run with --verbose",
   not_automated: "write the test, then run tesna link <TEST_KEY> <file>",
 };
