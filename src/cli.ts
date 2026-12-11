@@ -7,6 +7,8 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
+import { tesnaWorkflow, WORKFLOW, workflow } from "./ci.ts";
+import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
@@ -22,9 +24,14 @@ const HELP = `tesna: stories and their approved test cases, from your terminal a
 Usage: tesna <command> [options]
 
 Commands:
-  init [--hooks]       Sign in, pick the project, write tesna.yaml (project and test command) and add a
+  init [--hooks] [--ci]
+                       Sign in, pick the project, write tesna.yaml (project and test command) and add a
                        Tesna section to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that blocks "done" until the agreed tests pass
+                       .claude/settings.json that blocks "done" until the agreed tests pass. With --ci,
+                       also add a GitHub Actions workflow that runs prove on every pull request. With
+                       --dry-run, list what it would write and write nothing
+  doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
+                       agent files. Says what to fix for each problem
   login [token]        Sign in through your browser (or save an agent token you already have)
   todo                 Stories in To Do, ready to work on
   story <KEY>          A story with its acceptance criteria and test cases
@@ -49,6 +56,8 @@ Options:
   --framework <name>   Test framework for link (default guessed from tesna.yaml's test command)
   --hook               Run check as an agent Stop hook (see check)
   --hooks              With init, add the Stop hook to .claude/settings.json
+  --ci                 With init, add .github/workflows/tesna.yml
+  --dry-run            With init, list the files it would write and write nothing
   --help               Show help
   --version            Show the installed version
 
@@ -102,7 +111,7 @@ async function saveConfig(config: Config) {
   await chmod(configPath(), 0o600);
 }
 
-async function settings() {
+export async function settings() {
   const config = await readConfig();
   return {
     token: process.env.TESNA_TOKEN || config.token,
@@ -157,7 +166,7 @@ export async function callTool(name: string, args: Record<string, unknown>) {
   }
 }
 
-async function listProjects() {
+export async function listProjects() {
   const res = await request("/api/v1/projects");
   if (!res.ok) throw new CliError(`Couldn't list projects (${res.status})`, EXIT.failed);
   return ((await res.json()) as { projects: { key: string; name: string }[] }).projects;
@@ -201,7 +210,7 @@ export function withStopHook(existing: string) {
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
-async function readText(path: string) {
+export async function readText(path: string) {
   try {
     return await readFile(path, "utf8");
   } catch {
@@ -280,7 +289,7 @@ async function findRunner() {
   }
 }
 
-async function init(project: string | undefined, json: boolean, hooks: boolean) {
+async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean }) {
   if (!(await settings()).token) await login(undefined);
   const existing = (await readText("tesna.yaml")) ?? "";
   const config = parseYaml(existing);
@@ -299,27 +308,56 @@ async function init(project: string | undefined, json: boolean, hooks: boolean) 
     if (!picked) throw new CliError("No such project.", EXIT.usage);
   }
   const runner = config.test ? undefined : await findRunner();
+  const test = config.test ?? runner?.test ?? null;
+  const root = gitRoot();
+  const writes: { path: string; text: string }[] = [];
+  const put = async (path: string, text: string) => {
+    if ((await readText(path)) !== text) writes.push({ path, text });
+  };
   const yaml = setYamlKey(existing, "project", picked.key);
-  await writeFile("tesna.yaml", runner ? `${yaml.trimEnd()}\ntest: ${runner.test}\n` : yaml);
-  if (process.env.TESNA_URL) await saveConfig({ ...(await readConfig()), url: (await settings()).url });
-  const ignored = runner?.ignore ? await ignore(runner.ignore) : undefined;
-  const files = ["AGENTS.md"];
-  if ((await readText("CLAUDE.md")) !== null) files.push("CLAUDE.md");
-  for (const f of files) await writeFile(f, withAgentsSection((await readText(f)) ?? ""));
+  await put("tesna.yaml", runner ? `${yaml.trimEnd()}\ntest: ${runner.test}\n` : yaml);
+  for (const f of ["AGENTS.md", ...((await readText("CLAUDE.md")) !== null ? ["CLAUDE.md"] : [])]) await put(f, withAgentsSection((await readText(f)) ?? ""));
+  const ignored = runner?.ignore ? await ignoreLine(runner.ignore) : undefined;
+  if (ignored) writes.push(ignored);
   let hookFile: { file: string; added: boolean } | undefined;
-  if (hooks) {
-    const path = join(gitRoot() ?? process.cwd(), ".claude", "settings.json");
+  if (opts.hooks) {
+    const path = join(root ?? process.cwd(), ".claude", "settings.json");
     const next = withStopHook((await readText(path)) ?? "");
-    if (next) {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, next);
-    }
-    hookFile = { file: relative(process.cwd(), path).split(sep).join("/"), added: next !== null };
+    if (next) writes.push({ path, text: next });
+    hookFile = { file: shown(path), added: next !== null };
   }
-  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...(ignored ? [ignored] : []), ...(hookFile?.added ? [hookFile.file] : [])], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+  const existingWorkflow = root ? tesnaWorkflow(root) : undefined;
+  let ci: { file: string; added: boolean } | undefined;
+  if (opts.ci) {
+    if (!root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+    if (!existingWorkflow) writes.push({ path: join(root, WORKFLOW), text: workflow(root, relative(root, process.cwd()).split(sep).join("/"), test ?? "") });
+    ci = { file: existingWorkflow ?? WORKFLOW, added: !existingWorkflow };
+  }
+  if (!opts.dryRun) {
+    for (const w of writes) {
+      await mkdir(dirname(resolve(w.path)), { recursive: true });
+      await writeFile(w.path, w.text);
+    }
+    if (process.env.TESNA_URL) await saveConfig({ ...(await readConfig()), url: (await settings()).url });
+  }
+  const names = writes.map((w) => shown(w.path));
+  return {
+    project: picked.key,
+    wrote: opts.dryRun ? [] : names,
+    would: opts.dryRun ? names : undefined,
+    hooks: hookFile,
+    ci,
+    ciHint: !opts.ci && Boolean(root) && !existingWorkflow,
+    url: (await settings()).url,
+    test,
+    runner: runner?.name,
+    needs: runner?.needs,
+  };
 }
 
-async function ignore(folder: string) {
+const shown = (path: string) => relative(process.cwd(), resolve(path)).split(sep).join("/");
+
+async function ignoreLine(folder: string) {
   const report = e2eReport(process.cwd());
   const dir = report ? dirname(dirname(report)) : process.cwd();
   try {
@@ -328,31 +366,42 @@ async function ignore(folder: string) {
   } catch (e) {
     if ((e as { code?: number }).code !== 1) return undefined;
   }
-  const file = join(dir, ".gitignore");
-  const text = (await readText(file)) ?? "";
-  await writeFile(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${folder}\n`);
-  return relative(process.cwd(), file).split(sep).join("/");
+  const path = join(dir, ".gitignore");
+  const text = (await readText(path)) ?? "";
+  return { path, text: `${text}${text && !text.endsWith("\n") ? "\n" : ""}${folder}\n` };
 }
 
 function printInit(res: Awaited<ReturnType<typeof init>>) {
-  console.log(`Project ${res.project}. Wrote ${res.wrote.join(", ")}.`);
+  const names = res.would ?? res.wrote;
+  const verb = res.would ? "Would write" : "Wrote";
+  console.log(`Project ${res.project}. ${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     console.log(
       res.hooks.added
-        ? `\nAdded a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.`
+        ? `\n${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.`
         : `\n${res.hooks.file} already has the Tesna Stop hook.`,
+    );
+  }
+  if (res.ci) {
+    console.log(
+      res.ci.added
+        ? `\n${res.would ? "Would add" : "Added"} ${res.ci.file}: it runs tesna prove on every pull request. It needs a CI key:\n` +
+            `  1. Create one in Tesna under Settings > API keys (${res.url})\n` +
+            "  2. Store it as a repository secret:  gh secret set TESNA_TOKEN"
+        : `\n${res.ci.file} already runs tesna prove.`,
     );
   }
   if (res.runner) console.log(`\nFound ${res.runner}. tesna prove will run:\n  ${res.test}\nChange the test line in tesna.yaml if your tests run another way.`);
   if (res.needs) console.log(`${res.runner} needs ${res.needs} to write its report: npm install -D ${res.needs}`);
   if (!res.test) console.log(`\nNo test runner found. Before tesna prove, add your test command to tesna.yaml, e.g.\n${TEST_EXAMPLES}`);
+  if (res.ciHint) console.log("\nTo prove every pull request in CI, run `tesna init --ci`. Check the setup any time with `tesna doctor`.");
   console.log(
     "\nNext: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.\n" +
       "See what's ready to build with `tesna todo`.",
   );
 }
 
-function gitRoot() {
+export function gitRoot() {
   try {
     return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   } catch {
@@ -410,6 +459,8 @@ export async function run(argv: string[]): Promise<number> {
       base: { type: "string" },
       hook: { type: "boolean" },
       hooks: { type: "boolean" },
+      ci: { type: "boolean" },
+      "dry-run": { type: "boolean" },
       env: { type: "string" },
       framework: { type: "string" },
       version: { type: "boolean" },
@@ -435,10 +486,12 @@ export async function run(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     case "init": {
-      const res = await init(values.project, json, Boolean(values.hooks));
+      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun: Boolean(values["dry-run"]) });
       out(res, () => printInit(res));
       return EXIT.ok;
     }
+    case "doctor":
+      return doctor(json);
     case "todo": {
       const project = values.project ?? (await projectFromYaml());
       const res = await callTool("list_todo_stories", project ? { project } : {});

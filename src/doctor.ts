@@ -1,0 +1,110 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { tesnaWorkflow } from "./ci.ts";
+import { CliError, EXIT, findConfig, gitRoot, listProjects, readText } from "./cli.ts";
+import { baseRef, detectRunner, e2eReport, frameworkOf, git } from "./prove.ts";
+
+const exec = promisify(execFile);
+
+type Check = { level: "ok" | "warn" | "fail"; text: string; fix?: string };
+
+const CLI = "npx @tesna-dev/cli";
+
+async function secretIsSet(root: string) {
+  try {
+    if (!/github\.com/.test(await git(["remote", "get-url", "origin"], root))) return undefined;
+    const { stdout } = await exec("gh", ["secret", "list", "--json", "name", "-q", ".[].name"], { cwd: root, timeout: 10_000 });
+    return stdout.split("\n").includes("TESNA_TOKEN");
+  } catch {
+    return undefined;
+  }
+}
+
+async function checks(): Promise<Check[]> {
+  const out: Check[] = [];
+  const add = (level: Check["level"], text: string, fix?: string) => out.push({ level, text, fix });
+
+  let projects: { key: string; name: string }[] | undefined;
+  try {
+    projects = await listProjects();
+    add("ok", `Signed in to Tesna (${projects.length} project${projects.length === 1 ? "" : "s"})`);
+  } catch (e) {
+    add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI} login`);
+  }
+
+  const { config, dir } = await findConfig();
+  if (!config.project) add("fail", "No tesna.yaml with a project here", `${CLI} init`);
+  else if (projects && !projects.some((p) => p.key.toLowerCase() === config.project!.toLowerCase())) {
+    add("fail", `tesna.yaml names project ${config.project}, which this workspace doesn't have`, `Projects: ${projects.map((p) => p.key).join(", ") || "none"}. Fix the project line, or sign in to the other workspace.`);
+  } else add("ok", `tesna.yaml: project ${config.project}`);
+
+  const test = config.test ?? "";
+  const runner = frameworkOf(test);
+  if (!test) add("fail", "tesna.yaml has no test command, so check and prove can't run", `${CLI} init detects it, or add a test line with {files} and {junit}`);
+  else {
+    add("ok", `Test command: ${runner ?? "your own command"}`);
+    if (!test.includes("{files}")) add("warn", "The test command has no {files}, so every run runs every test", "Add {files} where the test files go");
+    if (runner === "Jest") {
+      let pkg = null;
+      try {
+        pkg = JSON.parse((await readText(join(dir, "package.json"))) ?? "null");
+      } catch {}
+      if (detectRunner(pkg)?.needs) add("fail", "Jest needs jest-junit to write its report", "npm install -D jest-junit");
+    }
+    if (runner === "e2e") {
+      const report = e2eReport(dir);
+      const e2eDir = report ? dirname(dirname(report)) : undefined;
+      const configText = e2eDir ? (await Promise.all(["ts", "mts", "js", "mjs"].map((ext) => readText(join(e2eDir, `e2e.config.${ext}`))))).find((t) => t !== null) : undefined;
+      if (!configText) add("warn", "No e2e.config found from here", "Run npx e2e init, or run tesna from the folder that has it");
+      else if (!/\bcommand\s*:/.test(configText)) add("warn", "e2e doesn't start your app (no app.command in e2e.config)", "prove runs the tests in two checkouts. Add app.command so each one starts its own app");
+      const ignored = e2eDir ? await git(["check-ignore", "-q", ".e2e/junit.xml"], e2eDir).then(() => true, () => false) : true;
+      if (!ignored) add("warn", "git doesn't ignore .e2e/, so check leaves files that stop prove", "Add .e2e/ to .gitignore");
+    }
+    if (runner === "Playwright") {
+      const configText = (await Promise.all(["ts", "mts", "js", "mjs", "cjs"].map((ext) => readText(join(dir, `playwright.config.${ext}`))))).find((t) => t !== null);
+      if (configText && !/\bwebServer\b/.test(configText)) add("warn", "Playwright doesn't start your app (no webServer in playwright.config)", "prove runs the tests in two checkouts. Add webServer so each one starts its own app");
+    }
+  }
+
+  const root = gitRoot();
+  if (!root) add("fail", "Not inside a git repository", "prove compares two commits: run git init and commit your work");
+  else {
+    const base = await baseRef().catch(() => undefined);
+    if (base) add("ok", `git: base branch ${base}`);
+    else add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
+    const workflow = tesnaWorkflow(root);
+    if (!workflow) add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI} init --ci`);
+    else {
+      add("ok", `CI: ${workflow} runs tesna prove`);
+      const secret = await secretIsSet(root);
+      if (secret === false) add("fail", "The repository has no TESNA_TOKEN secret, so the workflow can't sign in", "Create a CI key in Tesna (Settings > API keys), then: gh secret set TESNA_TOKEN");
+      else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
+    }
+  }
+
+  const agents = (await readText(join(dir, "AGENTS.md"))) ?? "";
+  if (/^## Tesna\s*$/m.test(agents)) add("ok", "AGENTS.md tells your agent about Tesna");
+  else add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI} init`);
+  const settings = root && existsSync(join(root, ".claude", "settings.json")) ? ((await readText(join(root, ".claude", "settings.json"))) ?? "") : "";
+  if (settings.includes("check --hook")) add("ok", "Claude Code Stop hook is installed");
+
+  return out;
+}
+
+export async function doctor(json: boolean) {
+  const all = await checks();
+  const ok = all.every((c) => c.level !== "fail");
+  if (json) console.log(JSON.stringify({ ok, checks: all }, null, 2));
+  else {
+    const glyph = { ok: "✓", warn: "!", fail: "✗" } as const;
+    for (const c of all) {
+      console.log(`${glyph[c.level]} ${c.text}`);
+      if (c.fix) console.log(`    ${c.fix}`);
+    }
+    const count = (level: Check["level"]) => all.filter((c) => c.level === level).length;
+    console.log(`\n${ok ? (count("warn") ? `Ready, with ${count("warn")} thing${count("warn") === 1 ? "" : "s"} worth a look.` : "Everything is set up.") : `${count("fail")} problem${count("fail") === 1 ? "" : "s"} to fix.`}`);
+  }
+  return ok ? EXIT.ok : EXIT.failed;
+}

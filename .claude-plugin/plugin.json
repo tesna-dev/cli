@@ -1,6 +1,6 @@
 {
   "name": "tesna",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Done means the agreed tests pass: Tesna's story and test-case workflow, plus a Stop hook that keeps Claude Code working until they do",
   "author": {
     "name": "Tesna",
