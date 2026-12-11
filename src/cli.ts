@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
 import { publish } from "./github.ts";
-import { type Case, DEFAULT_TESTS, detectRunner, frameworkOf, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
 import { tamperFlags } from "./tamper.ts";
 
@@ -302,6 +302,7 @@ async function init(project: string | undefined, json: boolean, hooks: boolean) 
   const yaml = setYamlKey(existing, "project", picked.key);
   await writeFile("tesna.yaml", runner ? `${yaml.trimEnd()}\ntest: ${runner.test}\n` : yaml);
   if (process.env.TESNA_URL) await saveConfig({ ...(await readConfig()), url: (await settings()).url });
+  const ignored = runner?.ignore ? await ignore(runner.ignore) : undefined;
   const files = ["AGENTS.md"];
   if ((await readText("CLAUDE.md")) !== null) files.push("CLAUDE.md");
   for (const f of files) await writeFile(f, withAgentsSection((await readText(f)) ?? ""));
@@ -315,7 +316,22 @@ async function init(project: string | undefined, json: boolean, hooks: boolean) 
     }
     hookFile = { file: relative(process.cwd(), path).split(sep).join("/"), added: next !== null };
   }
-  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...(hookFile?.added ? [hookFile.file] : [])], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+  return { project: picked.key, wrote: ["tesna.yaml", ...files, ...(ignored ? [ignored] : []), ...(hookFile?.added ? [hookFile.file] : [])], hooks: hookFile, test: config.test ?? runner?.test ?? null, runner: runner?.name, needs: runner?.needs };
+}
+
+async function ignore(folder: string) {
+  const report = e2eReport(process.cwd());
+  const dir = report ? dirname(dirname(report)) : process.cwd();
+  try {
+    await git(["check-ignore", "-q", join(folder, "junit.xml")], dir);
+    return undefined;
+  } catch (e) {
+    if ((e as { code?: number }).code !== 1) return undefined;
+  }
+  const file = join(dir, ".gitignore");
+  const text = (await readText(file)) ?? "";
+  await writeFile(file, `${text}${text && !text.endsWith("\n") ? "\n" : ""}${folder}\n`);
+  return relative(process.cwd(), file).split(sep).join("/");
 }
 
 function printInit(res: Awaited<ReturnType<typeof init>>) {
@@ -541,7 +557,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
       cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
     }
   }
-  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures);
+  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = automated.length > 0 && automated.every(isOk);
@@ -558,7 +574,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
       body: JSON.stringify({
         results: reportable.map((v) => ({
           key: v.test_key,
-          status: isOk(v) || v.after !== "passed" ? v.after : "skipped",
+          status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
           message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
           proof: v.verdict,
         })),

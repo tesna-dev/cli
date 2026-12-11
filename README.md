@@ -31,7 +31,7 @@ In CI, set `TESNA_TOKEN` instead.
 ## What `init` writes
 
 - `tesna.yaml` with your project key, so commands know where to look, and the test command for the runner it finds
-  in `package.json` (Vitest, Jest, Playwright, Mocha, node:test or bun test). A test command that is already there
+  in `package.json` (Vitest, Jest, Playwright, Mocha, node:test, bun test or e2e). A test command that is already there
   is kept.
 - A `## Tesna` section in `AGENTS.md` (and `CLAUDE.md` if your repo has one) telling your agent to read the story
   and its test cases before coding, and to draft new work in Tesna first.
@@ -62,12 +62,18 @@ file arguments as patterns, so a test file under a folder such as `app/[id]/` ma
 
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
-commit shows the first lines of its failure message. The test runner's own output is hidden; add `--verbose`
+commit shows the first lines of its failure message. A test that could not check anything without your change is
+"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test or
+e2e, which report a failed check or a thrown error as a failure. With e2e, a step its model could not judge
+(`ASSERTION_INCONCLUSIVE`, `MODEL_REFUSED` and the like) counts the same way. Playwright, pytest and other runners
+report a thrown error or a timed-out action as an error too, so there an error counts as a failure, except when
+it says the app did not answer (connection refused). The test runner's own output is hidden; add `--verbose`
 to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
 
 `init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
-JUnit report (Jest and Playwright get the report path through their own environment variables, and Jest needs the
-`jest-junit` package):
+JUnit report (Jest and Playwright get the report path through their own environment variables, Jest needs the
+`jest-junit` package, and e2e's report is read from `.e2e/junit.xml` beside its config). The path is also in `TESNA_JUNIT`
+for a runner that takes it from its config:
 
 ```yaml
 project: TES
