@@ -8,11 +8,13 @@ coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI 
 ```sh
 npm install -g @tesna-dev/cli   # or use npx @tesna-dev/cli <command>
 
-npx @tesna-dev/cli init          # sign in, pick the project, write tesna.yaml (project and test command), add a Tesna section to AGENTS.md
+npx @tesna-dev/cli init          # sign in, pick (or create) the project, write tesna.yaml (project and test command), add a Tesna section to AGENTS.md
 npx @tesna-dev/cli todo          # stories ready to work on
 npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
 npx @tesna-dev/cli start TES-12  # claim it
 npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a review link
+npx @tesna-dev/cli agree         # you agreed the draft in chat: publish it
+npx @tesna-dev/cli agree TES-12 1 3   # you agreed points 1 and 3 of a story's test cases
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
 npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
@@ -30,6 +32,11 @@ In CI, set `TESNA_TOKEN` instead.
 
 ## What `init` writes
 
+If the workspace has no project yet, `init` creates the first one (workspace admins only): with `--name <text>`, or
+the name you type on a terminal (the folder name is the default), or the folder name when there is no terminal.
+`tesna init --dry-run` says which project it would create and creates nothing. When Tesna refuses (you are not
+an admin, or it is an older Tesna), `init` shows the reason and points to the web app.
+
 - `tesna.yaml` with your project key, so commands know where to look, and the test command for the runner it finds
   in `package.json` (Vitest, Jest, Playwright, Mocha, node:test, bun test or e2e). A test command that is already there
   is kept.
@@ -38,7 +45,30 @@ In CI, set `TESNA_TOKEN` instead.
 - With `--ci`, `.github/workflows/tesna.yml`, which runs `prove` on every pull request (see below). A workflow that
   already uses the action is left alone.
 
-`init` only writes what changed, and says which files. `tesna init --dry-run` lists them and writes nothing.
+`init` only writes what changed, and says which files. The `AGENTS.md` section also tells your agent to record
+agreements from the chat with `agree`, and only after you said so; a repository that already has the section keeps
+its old text. `tesna init --dry-run` lists them and writes nothing.
+
+## Agree from your agent's chat
+
+When you settle the test cases with your agent in the chat, say so and it records it with `agree`, so you don't
+need to open the review page:
+
+```sh
+tesna agree                  # publish the pending draft (--spec "<title or id>" picks one when several are pending)
+tesna agree TES-12           # agree every assumed test case of the story
+tesna agree TES-12 1 3       # agree only test cases 1 and 3, as numbered by `tesna story TES-12`
+```
+
+Publishing prints Tesna's message, the stories it created and `Next: tesna start <first key>`. Points are whole
+numbers from 1; anything else is a usage error and nothing is sent. Tesna refuses when agreeing from the chat is
+off for the project, when you are not an admin, when a point is out of range, and when no draft or several are
+pending; the CLI shows its message as is. An older Tesna answers "This Tesna doesn't support agreeing from the chat
+yet." A person has to ask for it: agents should only run `agree` after the person said so in the conversation.
+
+`tesna story TES-12` shows, under each test case, `Agreed by Ana in Tesna on 2026-12-10`, `Agreed by Ana in the
+agent's chat on 2026-12-10`, or `Assumed: nobody has agreed it yet`. An older Tesna sends none of that, so nothing
+is shown.
 
 ## Check the setup
 
@@ -102,8 +132,10 @@ ever come from CI, never from the agent's own word. Each result carries its verd
 test cases are proven and which prove nothing.
 
 `tesna init --ci` writes this workflow for you, with your package manager's install step and, for Playwright or
-e2e, the step that installs their browsers. Then create a CI key in Tesna (Settings > API keys) and store it with
-`gh secret set TESNA_TOKEN`.
+e2e, the step that installs their browsers. Then create a CI key and store it with
+`gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings > API keys with the
+dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repo folder>`); an older Tesna gets the two plain
+steps instead.
 
 ```yaml
 # .github/workflows/tesna.yml

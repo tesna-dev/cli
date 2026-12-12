@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
 
@@ -49,15 +49,23 @@ async function capture(fn: () => Promise<unknown>) {
   return out;
 }
 
-async function fakeTesna(tools: Record<string, unknown> = {}) {
+type Call = { name: string; args: Record<string, unknown> };
+const unknownTool = (name: string) => ({ rpcError: `Unknown tool: ${name}` });
+const toolError = (text: string) => ({ toolError: text });
+
+async function fakeTesna(tools: Record<string, unknown> = {}, opts: { projects?: unknown; calls?: Call[] } = {}) {
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const reply = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
-      if (req.url === "/api/v1/projects") return reply({ projects: [{ key: "TES", name: "Tesna" }] });
-      const name = JSON.parse(body).params.name;
-      reply({ result: { content: [{ type: "text", text: JSON.stringify(tools[name] ?? {}) }] } });
+      if (req.url === "/api/v1/projects") return reply(opts.projects ?? { projects: [{ key: "TES", name: "Tesna" }] });
+      const { name, arguments: args } = JSON.parse(body).params;
+      opts.calls?.push({ name, args });
+      const answer = (tools[name] ?? {}) as { rpcError?: string; toolError?: string };
+      if (answer.rpcError) return reply({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: answer.rpcError } });
+      if (answer.toolError) return reply({ result: { isError: true, content: [{ type: "text", text: answer.toolError }] } });
+      reply({ result: { content: [{ type: "text", text: JSON.stringify(answer) }] } });
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -448,4 +456,262 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
     assert.equal(uploads[0].results[1].message, undefined);
   });
+});
+
+const CHAT_DRAFT = {
+  spec: "Gift cards",
+  stories: [
+    { key: "TES-12", title: "Pay with a gift card" },
+    { key: "TES-13", title: "Check a card's balance" },
+  ],
+  agreed: 5,
+  message: "Published Gift cards: 2 stories, 5 test cases agreed.",
+};
+
+test("agree publishes the pending draft, lists the stories and says what to run next", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: CHAT_DRAFT }, { calls });
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\n" }, async () => {
+      const out = await capture(() => run(["agree"]));
+      assert.equal(out, "Published Gift cards: 2 stories, 5 test cases agreed.\n\nTES-12  Pay with a gift card\nTES-13  Check a card's balance\n\nNext: tesna start TES-12\n");
+      assert.deepEqual(calls.at(-1), { name: "agree", args: { project: "TES" } });
+      await capture(() => run(["agree", "--spec", "Gift cards", "--project", "OTH"]));
+      assert.deepEqual(calls.at(-1)?.args, { project: "OTH", spec: "Gift cards" });
+      assert.deepEqual(JSON.parse(await capture(() => run(["agree", "--json"]))), CHAT_DRAFT);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("agree KEY agrees the assumed points, or only the points you name", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: { story: "TES-12", agreed: [1, 3], already: [], assumed: [2], message: "Agreed points 1, 3 of TES-12. Point 2 is still assumed." } }, { calls });
+  try {
+    const all = await capture(() => run(["agree", "TES-12"]));
+    assert.equal(all, "Agreed points 1, 3 of TES-12. Point 2 is still assumed.\n");
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12" } });
+    await capture(() => run(["agree", "TES-12", "1", "3"]));
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12", points: [1, 3] } });
+    assert.equal(JSON.parse(await capture(() => run(["agree", "TES-12", "--json"]))).story, "TES-12");
+  } finally {
+    server.close();
+  }
+});
+
+test("points that are not whole numbers from 1 are a usage error before any request", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { calls });
+  try {
+    for (const args of [["TES-12", "0"], ["TES-12", "1.5"], ["TES-12", "two"], ["1", "3"], ["TES-12", "--spec", "Gift cards"]]) {
+      await assert.rejects(run(["agree", ...args]), (e: { code: number }) => e.code === EXIT.usage, args.join(" "));
+    }
+    assert.equal(calls.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("agree shows the server's refusal as is, and says plainly when the server is too old", async () => {
+  let server = await fakeTesna({ agree: toolError("Agreeing from the chat is off for TES. Ask an admin to turn it on in Settings.") });
+  try {
+    await assert.rejects(run(["agree", "TES-12"]), (e: { code: number; message: string }) => e.code === EXIT.failed && e.message === "Agreeing from the chat is off for TES. Ask an admin to turn it on in Settings.");
+  } finally {
+    server.close();
+  }
+  server = await fakeTesna({ agree: unknownTool("agree") });
+  try {
+    await assert.rejects(run(["agree"]), (e: { code: number; message: string }) => e.code === EXIT.failed && e.message === "This Tesna doesn't support agreeing from the chat yet.");
+  } finally {
+    server.close();
+  }
+});
+
+test("the help text lists agree, says a person has to ask for it, and lists --spec and --name", async () => {
+  const help = await capture(() => run(["--help"]));
+  assert.match(help, /agree \[KEY\] \[points\.\.\.\]/);
+  assert.match(help, /A person has to ask for\s+it/);
+  for (const option of ["--spec", "--name"]) assert.match(help, new RegExp(option));
+});
+
+test("init puts the agree rule in the agent's file", () => {
+  assert.match(AGENTS_SECTION, /When I agree test cases in this chat, record it with `npx @tesna-dev\/cli agree` \(a draft\) or `npx @tesna-dev\/cli agree <KEY> \[points\]` \(a story\)\. Only run it after I said so in this conversation, and tell me what you recorded\./);
+});
+
+test("story says who agreed each test case and where, or that it is only assumed", async () => {
+  const server = await fakeTesna({
+    get_story_context: { key: "TES-12", title: "Pay with a gift card", status: "todo" },
+    get_story_test_cases: {
+      test_cases: [
+        { title: "Shows the balance", agreed: { by: "Ana", via: "web", at: "2026-12-10T09:30:00.000Z" }, assumed: false },
+        { title: "Rejects an expired card", agreed: { by: "Ben", via: "chat", at: "2026-12-11T18:02:00.000Z" }, assumed: false },
+        { title: "Keeps a zero total", agreed: null, assumed: true },
+        { title: "Rounds to cents", agreed: null, assumed: false },
+      ],
+    },
+  });
+  try {
+    const out = await capture(() => run(["story", "TES-12"]));
+    assert.match(out, /1\. Shows the balance\n {3}Agreed by Ana in Tesna on 2026-12-10\n/);
+    assert.match(out, /2\. Rejects an expired card\n {3}Agreed by Ben in the agent's chat on 2026-12-11\n/);
+    assert.match(out, /3\. Keeps a zero total\n {3}Assumed: nobody has agreed it yet\n/);
+    assert.match(out, /4\. Rounds to cents\n$/);
+  } finally {
+    server.close();
+  }
+});
+
+test("story prints no agreement line for a server that sends no such fields", async () => {
+  const server = await fakeTesna({
+    get_story_context: { key: "TES-12", title: "Pay with a gift card" },
+    get_story_test_cases: { test_cases: [{ title: "Shows the balance", test_key: "tes-12.shows-the-balance", steps: [] }] },
+  });
+  try {
+    const out = await capture(() => run(["story", "TES-12"]));
+    assert.doesNotMatch(out, /Agreed|Assumed/);
+    assert.match(out, /1\. Shows the balance\n {3}Test key: tes-12\.shows-the-balance/);
+  } finally {
+    server.close();
+  }
+});
+
+const NO_PROJECTS = { projects: [] };
+
+test("init creates the first project from --name and carries on with it", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "GS", name: "Gift Shop" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }) }, async (dir) => {
+      const out = await capture(() => run(["init", "--name", "Gift Shop"]));
+      assert.deepEqual(calls, [{ name: "create_project", args: { name: "Gift Shop" } }]);
+      assert.match(out, /^Created the project Gift Shop \(GS\)\.\nProject GS\. Wrote tesna\.yaml, AGENTS\.md\./);
+      assert.match(await readFile(join(dir, "tesna.yaml"), "utf8"), /^project: GS\n/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init without a terminal or --name names the first project after the folder", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "TCT", name: "x" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      await capture(() => run(["init"]));
+      assert.deepEqual(calls, [{ name: "create_project", args: { name: basename(dir) } }]);
+      assert.match(await readFile(join(dir, "tesna.yaml"), "utf8"), /^project: TCT\n/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init --dry-run says which project it would create and creates nothing", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      const out = await capture(() => run(["init", "--dry-run", "--name", "Gift Shop"]));
+      assert.equal(calls.length, 0);
+      assert.match(out, /^Would create the project "Gift Shop"\. Nothing was created \(--dry-run\)\.\nWould write tesna\.yaml, AGENTS\.md\. Nothing was written/);
+      assert.equal(existsSync(join(dir, "tesna.yaml")), false);
+      const body = JSON.parse(await capture(() => run(["init", "--dry-run", "--json"])));
+      assert.equal(body.project, null);
+      assert.equal(body.created, basename(dir));
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("when the server refuses to create a project, init gives its reason and points to the web app", async () => {
+  for (const [answer, reason] of [
+    [toolError("Only admins can create projects."), "Only admins can create projects."],
+    [unknownTool("create_project"), "This Tesna can't create projects from the CLI yet."],
+  ] as const) {
+    const server = await fakeTesna({ create_project: answer }, { projects: NO_PROJECTS });
+    try {
+      await inRepo({}, async (dir) => {
+        await assert.rejects(
+          run(["init"]),
+          (e: { code: number; message: string }) => e.code === EXIT.failed && e.message.startsWith(`${reason}\nThis workspace has no projects yet. Create one at http://127.0.0.1:`) && /then run `tesna init` again\.$/.test(e.message),
+        );
+        assert.equal(existsSync(join(dir, "tesna.yaml")), false);
+      });
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("init --project in a workspace without projects does not create one behind your back", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async () => {
+      await assert.rejects(run(["init", "--project", "TES"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /no projects yet/.test(e.message));
+      assert.equal(calls.length, 0);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+const WORKSPACE = { name: "Acme", slug: "acme", url: "https://app.example.test/acme" };
+
+test("init --ci links to the prefilled CI key dialog when the server names the workspace, and keeps the two steps when it doesn't", async () => {
+  let server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace: WORKSPACE } });
+  try {
+    await inRepo({}, async (root) => {
+      const dir = join(root, "my app");
+      await mkdir(dir);
+      process.chdir(dir);
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci"]));
+      assert.match(out, /It needs a CI key:\n {2}Create the CI key: https:\/\/app\.example\.test\/acme\/settings\/api-keys\?new=ci&name=my%20app\n {2}Store it as a repository secret: {2}gh secret set TESNA_TOKEN\n/);
+      assert.doesNotMatch(out, /1\. Create one/);
+    });
+  } finally {
+    server.close();
+  }
+  server = await fakeTesna();
+  try {
+    await inRepo({}, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci"]));
+      assert.match(out, /1\. Create one in Tesna under Settings > API keys[\s\S]*2\. Store it as a repository secret: {2}gh secret set TESNA_TOKEN/);
+      assert.doesNotMatch(out, /Create the CI key/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("doctor links to the prefilled CI key dialog when the TESNA_TOKEN secret is missing", async () => {
+  const bin = await mkdtemp(join(tmpdir(), "tesna-cli-gh-"));
+  await writeFile(join(bin, "gh"), "#!/bin/sh\necho OTHER_SECRET\n", { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    for (const workspace of [WORKSPACE, undefined]) {
+      const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace } });
+      try {
+        await inRepo({}, async (dir) => {
+          execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+          execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: dir });
+          await capture(() => run(["init", "--ci"]));
+          const out = await capture(() => run(["doctor"]));
+          assert.match(out, /! No TESNA_TOKEN among the repository's secrets\n/);
+          if (workspace) assert.match(out, new RegExp(`Create the CI key: ${WORKSPACE.url.replace(/[./]/g, "\\$&")}/settings/api-keys\\?new=ci&name=${basename(dir)}\\n {4}Store it as a repository secret: {2}gh secret set TESNA_TOKEN`));
+          else assert.match(out, /create a CI key in Tesna \(Settings > API keys\), then gh secret set TESNA_TOKEN/);
+        });
+      } finally {
+        server.close();
+      }
+    }
+  } finally {
+    process.env.PATH = path;
+    await rm(bin, { recursive: true, force: true });
+  }
 });
