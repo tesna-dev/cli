@@ -49,15 +49,23 @@ async function capture(fn: () => Promise<unknown>) {
   return out;
 }
 
-async function fakeTesna(tools: Record<string, unknown> = {}, opts: { projects?: unknown } = {}) {
+type Call = { name: string; args: Record<string, unknown> };
+const unknownTool = (name: string) => ({ rpcError: `Unknown tool: ${name}` });
+const toolError = (text: string) => ({ toolError: text });
+
+async function fakeTesna(tools: Record<string, unknown> = {}, opts: { projects?: unknown; calls?: Call[] } = {}) {
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const reply = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
       if (req.url === "/api/v1/projects") return reply(opts.projects ?? { projects: [{ key: "TES", name: "Tesna" }] });
-      const name = JSON.parse(body).params.name;
-      reply({ result: { content: [{ type: "text", text: JSON.stringify(tools[name] ?? {}) }] } });
+      const { name, arguments: args } = JSON.parse(body).params;
+      opts.calls?.push({ name, args });
+      const answer = (tools[name] ?? {}) as { rpcError?: string; toolError?: string };
+      if (answer.rpcError) return reply({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: answer.rpcError } });
+      if (answer.toolError) return reply({ result: { isError: true, content: [{ type: "text", text: answer.toolError }] } });
+      reply({ result: { content: [{ type: "text", text: JSON.stringify(answer) }] } });
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -448,6 +456,124 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
     assert.equal(uploads[0].results[1].message, undefined);
   });
+});
+
+const CHAT_DRAFT = {
+  spec: "Gift cards",
+  stories: [
+    { key: "TES-12", title: "Pay with a gift card" },
+    { key: "TES-13", title: "Check a card's balance" },
+  ],
+  agreed: 5,
+  message: "Published Gift cards: 2 stories, 5 test cases agreed.",
+};
+
+test("agree publishes the pending draft, lists the stories and says what to run next", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: CHAT_DRAFT }, { calls });
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\n" }, async () => {
+      const out = await capture(() => run(["agree"]));
+      assert.equal(out, "Published Gift cards: 2 stories, 5 test cases agreed.\n\nTES-12  Pay with a gift card\nTES-13  Check a card's balance\n\nNext: tesna start TES-12\n");
+      assert.deepEqual(calls.at(-1), { name: "agree", args: { project: "TES" } });
+      await capture(() => run(["agree", "--spec", "Gift cards", "--project", "OTH"]));
+      assert.deepEqual(calls.at(-1)?.args, { project: "OTH", spec: "Gift cards" });
+      assert.deepEqual(JSON.parse(await capture(() => run(["agree", "--json"]))), CHAT_DRAFT);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("agree KEY agrees the assumed points, or only the points you name", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: { story: "TES-12", agreed: [1, 3], already: [], assumed: [2], message: "Agreed points 1, 3 of TES-12. Point 2 is still assumed." } }, { calls });
+  try {
+    const all = await capture(() => run(["agree", "TES-12"]));
+    assert.equal(all, "Agreed points 1, 3 of TES-12. Point 2 is still assumed.\n");
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12" } });
+    await capture(() => run(["agree", "TES-12", "1", "3"]));
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12", points: [1, 3] } });
+    assert.equal(JSON.parse(await capture(() => run(["agree", "TES-12", "--json"]))).story, "TES-12");
+  } finally {
+    server.close();
+  }
+});
+
+test("points that are not whole numbers from 1 are a usage error before any request", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { calls });
+  try {
+    for (const args of [["TES-12", "0"], ["TES-12", "1.5"], ["TES-12", "two"], ["1", "3"], ["TES-12", "--spec", "Gift cards"]]) {
+      await assert.rejects(run(["agree", ...args]), (e: { code: number }) => e.code === EXIT.usage, args.join(" "));
+    }
+    assert.equal(calls.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("agree shows the server's refusal as is, and says plainly when the server is too old", async () => {
+  let server = await fakeTesna({ agree: toolError("Agreeing from the chat is off for TES. Ask an admin to turn it on in Settings.") });
+  try {
+    await assert.rejects(run(["agree", "TES-12"]), (e: { code: number; message: string }) => e.code === EXIT.failed && e.message === "Agreeing from the chat is off for TES. Ask an admin to turn it on in Settings.");
+  } finally {
+    server.close();
+  }
+  server = await fakeTesna({ agree: unknownTool("agree") });
+  try {
+    await assert.rejects(run(["agree"]), (e: { code: number; message: string }) => e.code === EXIT.failed && e.message === "This Tesna doesn't support agreeing from the chat yet.");
+  } finally {
+    server.close();
+  }
+});
+
+test("the help text lists agree, says a person has to ask for it, and lists --spec", async () => {
+  const help = await capture(() => run(["--help"]));
+  assert.match(help, /agree \[KEY\] \[points\.\.\.\]/);
+  assert.match(help, /A person has to ask for\s+it/);
+  assert.match(help, /--spec/);
+});
+
+test("init puts the agree rule in the agent's file", () => {
+  assert.match(AGENTS_SECTION, /When I agree test cases in this chat, record it with `npx @tesna-dev\/cli agree` \(a draft\) or `npx @tesna-dev\/cli agree <KEY> \[points\]` \(a story\)\. Only run it after I said so in this conversation, and tell me what you recorded\./);
+});
+
+test("story says who agreed each test case and where, or that it is only assumed", async () => {
+  const server = await fakeTesna({
+    get_story_context: { key: "TES-12", title: "Pay with a gift card", status: "todo" },
+    get_story_test_cases: {
+      test_cases: [
+        { title: "Shows the balance", agreed: { by: "Ana", via: "web", at: "2026-12-10T09:30:00.000Z" }, assumed: false },
+        { title: "Rejects an expired card", agreed: { by: "Ben", via: "chat", at: "2026-12-11T18:02:00.000Z" }, assumed: false },
+        { title: "Keeps a zero total", agreed: null, assumed: true },
+        { title: "Rounds to cents", agreed: null, assumed: false },
+      ],
+    },
+  });
+  try {
+    const out = await capture(() => run(["story", "TES-12"]));
+    assert.match(out, /1\. Shows the balance\n {3}Agreed by Ana in Tesna on 2026-12-10\n/);
+    assert.match(out, /2\. Rejects an expired card\n {3}Agreed by Ben in the agent's chat on 2026-12-11\n/);
+    assert.match(out, /3\. Keeps a zero total\n {3}Assumed: nobody has agreed it yet\n/);
+    assert.match(out, /4\. Rounds to cents\n$/);
+  } finally {
+    server.close();
+  }
+});
+
+test("story prints no agreement line for a server that sends no such fields", async () => {
+  const server = await fakeTesna({
+    get_story_context: { key: "TES-12", title: "Pay with a gift card" },
+    get_story_test_cases: { test_cases: [{ title: "Shows the balance", test_key: "tes-12.shows-the-balance", steps: [] }] },
+  });
+  try {
+    const out = await capture(() => run(["story", "TES-12"]));
+    assert.doesNotMatch(out, /Agreed|Assumed/);
+    assert.match(out, /1\. Shows the balance\n {3}Test key: tes-12\.shows-the-balance/);
+  } finally {
+    server.close();
+  }
 });
 
 const WORKSPACE = { name: "Acme", slug: "acme", url: "https://app.example.test/acme" };
