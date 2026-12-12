@@ -74,7 +74,7 @@ When you add a runner to `RUNNERS` in `src/prove.ts`, add its command to `RUNNER
 | `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `REFUSED`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
 | `src/cli.ts` | `proveWith`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
 
-Last confirmed against commit `d32623b1b62cb31a6518347fc6bf488ce0994a83` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
+Last confirmed against commit `4bb784513ec23407b7ce98a13ab43ede20e01b08` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
 
 At `8454263` the check found three breaks. That commit fixes them, and every property holds there:
 
