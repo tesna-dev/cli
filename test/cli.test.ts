@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
 
@@ -49,13 +49,13 @@ async function capture(fn: () => Promise<unknown>) {
   return out;
 }
 
-async function fakeTesna(tools: Record<string, unknown> = {}) {
+async function fakeTesna(tools: Record<string, unknown> = {}, opts: { projects?: unknown } = {}) {
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       const reply = (data: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(data));
-      if (req.url === "/api/v1/projects") return reply({ projects: [{ key: "TES", name: "Tesna" }] });
+      if (req.url === "/api/v1/projects") return reply(opts.projects ?? { projects: [{ key: "TES", name: "Tesna" }] });
       const name = JSON.parse(body).params.name;
       reply({ result: { content: [{ type: "text", text: JSON.stringify(tools[name] ?? {}) }] } });
     });
@@ -448,4 +448,62 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
     assert.equal(uploads[0].results[1].message, undefined);
   });
+});
+
+const WORKSPACE = { name: "Acme", slug: "acme", url: "https://app.example.test/acme" };
+
+test("init --ci links to the prefilled CI key dialog when the server names the workspace, and keeps the two steps when it doesn't", async () => {
+  let server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace: WORKSPACE } });
+  try {
+    await inRepo({}, async (root) => {
+      const dir = join(root, "my app");
+      await mkdir(dir);
+      process.chdir(dir);
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci"]));
+      assert.match(out, /It needs a CI key:\n {2}Create the CI key: https:\/\/app\.example\.test\/acme\/settings\/api-keys\?new=ci&name=my%20app\n {2}Store it as a repository secret: {2}gh secret set TESNA_TOKEN\n/);
+      assert.doesNotMatch(out, /1\. Create one/);
+    });
+  } finally {
+    server.close();
+  }
+  server = await fakeTesna();
+  try {
+    await inRepo({}, async (dir) => {
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+      const out = await capture(() => run(["init", "--ci"]));
+      assert.match(out, /1\. Create one in Tesna under Settings > API keys[\s\S]*2\. Store it as a repository secret: {2}gh secret set TESNA_TOKEN/);
+      assert.doesNotMatch(out, /Create the CI key/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("doctor links to the prefilled CI key dialog when the TESNA_TOKEN secret is missing", async () => {
+  const bin = await mkdtemp(join(tmpdir(), "tesna-cli-gh-"));
+  await writeFile(join(bin, "gh"), "#!/bin/sh\necho OTHER_SECRET\n", { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    for (const workspace of [WORKSPACE, undefined]) {
+      const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace } });
+      try {
+        await inRepo({}, async (dir) => {
+          execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
+          execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: dir });
+          await capture(() => run(["init", "--ci"]));
+          const out = await capture(() => run(["doctor"]));
+          assert.match(out, /! No TESNA_TOKEN among the repository's secrets\n/);
+          if (workspace) assert.match(out, new RegExp(`Create the CI key: ${WORKSPACE.url.replace(/[./]/g, "\\$&")}/settings/api-keys\\?new=ci&name=${basename(dir)}\\n {4}Store it as a repository secret: {2}gh secret set TESNA_TOKEN`));
+          else assert.match(out, /create a CI key in Tesna \(Settings > API keys\), then gh secret set TESNA_TOKEN/);
+        });
+      } finally {
+        server.close();
+      }
+    }
+  } finally {
+    process.env.PATH = path;
+    await rm(bin, { recursive: true, force: true });
+  }
 });

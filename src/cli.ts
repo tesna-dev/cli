@@ -1,6 +1,6 @@
 import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
@@ -166,11 +166,21 @@ export async function callTool(name: string, args: Record<string, unknown>) {
   }
 }
 
+export type Workspace = { name: string; slug: string; url: string };
+
 export async function listProjects() {
   const res = await request("/api/v1/projects");
   if (!res.ok) throw new CliError(`Couldn't list projects (${res.status})`, EXIT.failed);
-  return ((await res.json()) as { projects: { key: string; name: string }[] }).projects;
+  return (await res.json()) as { projects: { key: string; name: string }[]; workspace?: Workspace };
 }
+
+export const STORE_SECRET = "Store it as a repository secret:  gh secret set TESNA_TOKEN";
+
+export function ciKeyLink(workspace: Workspace | undefined) {
+  if (!workspace?.url) return undefined;
+  return `${workspace.url.replace(/\/+$/, "")}/settings/api-keys?new=ci&name=${encodeURIComponent(basename(gitRoot() ?? process.cwd()))}`;
+}
+
 
 export const AGENTS_SECTION = `## Tesna
 
@@ -299,7 +309,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
-  const projects = await listProjects();
+  const { projects, workspace } = await listProjects();
   if (!projects.length) {
     throw new CliError(`This workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
   }
@@ -356,6 +366,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     ci,
     ciHint: !opts.ci && Boolean(root) && !existingWorkflow,
     url: (await settings()).url,
+    keyLink: ciKeyLink(workspace),
     test,
     runner: runner?.name,
     needs: runner?.needs,
@@ -393,8 +404,9 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
     console.log(
       res.ci.added
         ? `\n${res.would ? "Would add" : "Added"} ${res.ci.file}: it runs tesna prove on every pull request. It needs a CI key:\n` +
-            `  1. Create one in Tesna under Settings > API keys (${res.url})\n` +
-            "  2. Store it as a repository secret:  gh secret set TESNA_TOKEN"
+            (res.keyLink
+              ? `  Create the CI key: ${res.keyLink}\n  ${STORE_SECRET}`
+              : `  1. Create one in Tesna under Settings > API keys (${res.url})\n  2. ${STORE_SECRET}`)
         : res.ci.inTheWay
           ? `\n${res.ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).`
           : `\n${res.ci.file} already runs tesna prove.`,

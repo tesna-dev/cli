@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { tesnaWorkflow } from "./ci.ts";
-import { CliError, EXIT, findConfig, gitRoot, listProjects, readText } from "./cli.ts";
+import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, readText, STORE_SECRET, type Workspace } from "./cli.ts";
 import { baseRef, e2eReport, frameworkOf, git } from "./prove.ts";
 
 const exec = promisify(execFile);
@@ -22,13 +22,21 @@ async function secretIsSet(root: string) {
   }
 }
 
+function keyFix(workspace: Workspace | undefined) {
+  const link = ciKeyLink(workspace);
+  return link
+    ? `If it isn't an organization or environment secret either:\n    Create the CI key: ${link}\n    ${STORE_SECRET}`
+    : "If it isn't an organization or environment secret either: create a CI key in Tesna (Settings > API keys), then gh secret set TESNA_TOKEN";
+}
+
 async function checks(): Promise<Check[]> {
   const out: Check[] = [];
   const add = (level: Check["level"], text: string, fix?: string) => out.push({ level, text, fix });
 
   let projects: { key: string; name: string }[] | undefined;
+  let workspace: Workspace | undefined;
   try {
-    projects = await listProjects();
+    ({ projects, workspace } = await listProjects());
     add("ok", `Signed in to Tesna (${projects.length} project${projects.length === 1 ? "" : "s"})`);
   } catch (e) {
     add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI} login`);
@@ -84,7 +92,7 @@ async function checks(): Promise<Check[]> {
     else {
       add("ok", `CI: ${workflow} runs tesna prove`);
       const secret = await secretIsSet(root);
-      if (secret === false) add("warn", "No TESNA_TOKEN among the repository's secrets", "If it isn't an organization or environment secret either: create a CI key in Tesna (Settings > API keys), then gh secret set TESNA_TOKEN");
+      if (secret === false) add("warn", "No TESNA_TOKEN among the repository's secrets", keyFix(workspace));
       else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
     }
   }
