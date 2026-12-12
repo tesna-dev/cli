@@ -664,6 +664,24 @@ test("when the server refuses to create a project, init gives its reason and poi
   }
 });
 
+test("when the project was created but its key is missing, init says so and does not send you to create another", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", name: "Gift Shop" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      await assert.rejects(
+        run(["init", "--name", "Gift Shop"]),
+        (e: { code: number; message: string }) =>
+          e.code === EXIT.failed && e.message === "Tesna created the project but didn't say its key. Run `tesna init` again to pick it up: don't create another." && !/no projects yet/.test(e.message),
+      );
+      assert.equal(calls.length, 1);
+      assert.equal(existsSync(join(dir, "tesna.yaml")), false);
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test("init --project in a workspace without projects does not create one behind your back", async () => {
   const calls: Call[] = [];
   const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });

@@ -396,15 +396,16 @@ async function firstProject(name: string | undefined, json: boolean, dryRun: boo
   const asked = name ?? (!json && process.stdin.isTTY ? await ask(`Name for your first project [${folder}]: `) : "");
   const chosen = asked.trim() || folder;
   if (dryRun) return { key: "", name: chosen };
+  let res: Record<string, unknown>;
   try {
-    const res = await callTool("create_project", { name: chosen });
-    if (typeof res.key !== "string") throw new CliError("Tesna created a project but didn't say its key.", EXIT.failed);
-    return { key: res.key, name: String(res.name ?? chosen) };
+    res = await callTool("create_project", { name: chosen });
   } catch (e) {
     if (!(e instanceof CliError) || e.code !== EXIT.failed) throw e;
     const reason = notSupported(e, "create_project") ? "This Tesna can't create projects from the CLI yet." : e.message;
     throw new CliError(`${reason}\nThis workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
   }
+  if (typeof res.key !== "string") throw new CliError("Tesna created the project but didn't say its key. Run `tesna init` again to pick it up: don't create another.", EXIT.failed);
+  return { key: res.key, name: String(res.name ?? chosen) };
 }
 
 const shown = (path: string) => relative(process.cwd(), resolve(path)).split(sep).join("/");
