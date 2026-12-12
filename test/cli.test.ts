@@ -528,11 +528,11 @@ test("agree shows the server's refusal as is, and says plainly when the server i
   }
 });
 
-test("the help text lists agree, says a person has to ask for it, and lists --spec", async () => {
+test("the help text lists agree, says a person has to ask for it, and lists --spec and --name", async () => {
   const help = await capture(() => run(["--help"]));
   assert.match(help, /agree \[KEY\] \[points\.\.\.\]/);
   assert.match(help, /A person has to ask for\s+it/);
-  assert.match(help, /--spec/);
+  for (const option of ["--spec", "--name"]) assert.match(help, new RegExp(option));
 });
 
 test("init puts the agree rule in the agent's file", () => {
@@ -571,6 +571,88 @@ test("story prints no agreement line for a server that sends no such fields", as
     const out = await capture(() => run(["story", "TES-12"]));
     assert.doesNotMatch(out, /Agreed|Assumed/);
     assert.match(out, /1\. Shows the balance\n {3}Test key: tes-12\.shows-the-balance/);
+  } finally {
+    server.close();
+  }
+});
+
+const NO_PROJECTS = { projects: [] };
+
+test("init creates the first project from --name and carries on with it", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "GS", name: "Gift Shop" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }) }, async (dir) => {
+      const out = await capture(() => run(["init", "--name", "Gift Shop"]));
+      assert.deepEqual(calls, [{ name: "create_project", args: { name: "Gift Shop" } }]);
+      assert.match(out, /^Created the project Gift Shop \(GS\)\.\nProject GS\. Wrote tesna\.yaml, AGENTS\.md\./);
+      assert.match(await readFile(join(dir, "tesna.yaml"), "utf8"), /^project: GS\n/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init without a terminal or --name names the first project after the folder", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "TCT", name: "x" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      await capture(() => run(["init"]));
+      assert.deepEqual(calls, [{ name: "create_project", args: { name: basename(dir) } }]);
+      assert.match(await readFile(join(dir, "tesna.yaml"), "utf8"), /^project: TCT\n/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init --dry-run says which project it would create and creates nothing", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      const out = await capture(() => run(["init", "--dry-run", "--name", "Gift Shop"]));
+      assert.equal(calls.length, 0);
+      assert.match(out, /^Would create the project "Gift Shop"\. Nothing was created \(--dry-run\)\.\nWould write tesna\.yaml, AGENTS\.md\. Nothing was written/);
+      assert.equal(existsSync(join(dir, "tesna.yaml")), false);
+      const body = JSON.parse(await capture(() => run(["init", "--dry-run", "--json"])));
+      assert.equal(body.project, null);
+      assert.equal(body.created, basename(dir));
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("when the server refuses to create a project, init gives its reason and points to the web app", async () => {
+  for (const [answer, reason] of [
+    [toolError("Only admins can create projects."), "Only admins can create projects."],
+    [unknownTool("create_project"), "This Tesna can't create projects from the CLI yet."],
+  ] as const) {
+    const server = await fakeTesna({ create_project: answer }, { projects: NO_PROJECTS });
+    try {
+      await inRepo({}, async (dir) => {
+        await assert.rejects(
+          run(["init"]),
+          (e: { code: number; message: string }) => e.code === EXIT.failed && e.message.startsWith(`${reason}\nThis workspace has no projects yet. Create one at http://127.0.0.1:`) && /then run `tesna init` again\.$/.test(e.message),
+        );
+        assert.equal(existsSync(join(dir, "tesna.yaml")), false);
+      });
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("init --project in a workspace without projects does not create one behind your back", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async () => {
+      await assert.rejects(run(["init", "--project", "TES"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /no projects yet/.test(e.message));
+      assert.equal(calls.length, 0);
+    });
   } finally {
     server.close();
   }

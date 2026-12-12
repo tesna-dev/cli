@@ -24,9 +24,10 @@ const HELP = `tesna: stories and their approved test cases, from your terminal a
 Usage: tesna <command> [options]
 
 Commands:
-  init [--hooks] [--ci]
-                       Sign in, pick the project, write tesna.yaml (project and test command) and add a
-                       Tesna section to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
+  init [--hooks] [--ci] [--name <text>]
+                       Sign in, pick the project (or create the first one: --name is its name, default the
+                       folder name), write tesna.yaml (project and test command) and add a Tesna section
+                       to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
                        .claude/settings.json that blocks "done" until the agreed tests pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request. With
                        --dry-run, list what it would write and write nothing
@@ -57,6 +58,7 @@ Options:
   --verbose            Show the test runner's own output in prove (the run with your change)
   --project <key>      Project to use (default from tesna.yaml)
   --spec <title|id>    With agree and no key, the pending draft to publish
+  --name <text>        With init in a workspace without projects, the name of the first project
   --base <ref>         Branch to compare against in check and prove (default origin/main)
   --env <name>         Environment for uploaded results (default from tesna.yaml, else Web)
   --framework <name>   Test framework for link (default guessed from tesna.yaml's test command)
@@ -309,7 +311,7 @@ async function findRunner() {
   }
 }
 
-async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean }) {
+async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean; name?: string }) {
   if (!(await settings()).token) await login(undefined);
   const here = await readText("tesna.yaml");
   const above = here === null ? await findConfig() : undefined;
@@ -320,12 +322,17 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
   const { projects, workspace } = await listProjects();
+  let created: string | undefined;
+  let picked: { key: string; name: string } | undefined;
   if (!projects.length) {
-    throw new CliError(`This workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
+    if (project) throw new CliError(`No project ${project}: this workspace has no projects yet. Run \`tesna init\` without --project to create one.`, EXIT.usage);
+    picked = await firstProject(opts.name, json, opts.dryRun);
+    created = picked.name;
+  } else {
+    picked = wanted ? projects.find((p) => p.key.toLowerCase() === wanted.toLowerCase() || p.name === wanted) : undefined;
+    if (project && !picked) throw new CliError(`No project ${project}. Projects: ${projects.map((p) => p.key).join(", ")}`, EXIT.usage);
+    if (!picked && projects.length === 1) picked = projects[0];
   }
-  let picked = wanted ? projects.find((p) => p.key.toLowerCase() === wanted.toLowerCase() || p.name === wanted) : undefined;
-  if (project && !picked) throw new CliError(`No project ${project}. Projects: ${projects.map((p) => p.key).join(", ")}`, EXIT.usage);
-  if (!picked && projects.length === 1) picked = projects[0];
   if (!picked) {
     if (json || !process.stdin.isTTY) throw new CliError(`Pass --project. Projects: ${projects.map((p) => p.key).join(", ")}`, EXIT.usage);
     projects.forEach((p, i) => console.log(`  ${i + 1}. ${p.name} (${p.key})`));
@@ -369,7 +376,8 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   }
   const names = writes.map((w) => shown(w.path));
   return {
-    project: picked.key,
+    project: picked.key || null,
+    created,
     wrote: opts.dryRun ? [] : names,
     would: opts.dryRun ? names : undefined,
     hooks: hookFile,
@@ -381,6 +389,22 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     runner: runner?.name,
     needs: runner?.needs,
   };
+}
+
+async function firstProject(name: string | undefined, json: boolean, dryRun: boolean) {
+  const folder = basename(gitRoot() ?? process.cwd());
+  const asked = name ?? (!json && process.stdin.isTTY ? await ask(`Name for your first project [${folder}]: `) : "");
+  const chosen = asked.trim() || folder;
+  if (dryRun) return { key: "", name: chosen };
+  try {
+    const res = await callTool("create_project", { name: chosen });
+    if (typeof res.key !== "string") throw new CliError("Tesna created a project but didn't say its key.", EXIT.failed);
+    return { key: res.key, name: String(res.name ?? chosen) };
+  } catch (e) {
+    if (!(e instanceof CliError) || e.code !== EXIT.failed) throw e;
+    const reason = notSupported(e, "create_project") ? "This Tesna can't create projects from the CLI yet." : e.message;
+    throw new CliError(`${reason}\nThis workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
+  }
 }
 
 const shown = (path: string) => relative(process.cwd(), resolve(path)).split(sep).join("/");
@@ -402,7 +426,8 @@ async function ignoreLine(folder: string) {
 function printInit(res: Awaited<ReturnType<typeof init>>) {
   const names = res.would ?? res.wrote;
   const verb = res.would ? "Would write" : "Wrote";
-  console.log(`Project ${res.project}. ${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
+  if (res.created) console.log(res.would ? `Would create the project "${res.created}". Nothing was created (--dry-run).` : `Created the project ${res.created} (${res.project}).`);
+  console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     console.log(
       res.hooks.added
@@ -499,6 +524,7 @@ export async function run(argv: string[]): Promise<number> {
       hooks: { type: "boolean" },
       ci: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      name: { type: "string" },
       spec: { type: "string" },
       env: { type: "string" },
       framework: { type: "string" },
@@ -527,7 +553,7 @@ export async function run(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     case "init": {
-      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun: Boolean(values["dry-run"]) });
+      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun: Boolean(values["dry-run"]), name: values.name });
       out(res, () => printInit(res));
       return EXIT.ok;
     }
