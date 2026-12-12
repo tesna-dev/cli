@@ -43,8 +43,9 @@ Commands:
   agree [KEY] [points...]
                        Record that test cases are agreed. Without a key, publish the pending draft (--spec
                        picks one when several are pending). With a key, agree that story's assumed test
-                       cases, or only the numbered ones: tesna agree CHE-12 1 3. A person has to ask for
-                       it: agents run it only after the person said so in the conversation
+                       cases, or only the numbered ones (tesna agree CHE-12 1 3) or those with the test
+                       keys you give (tesna agree CHE-12 che-12.shows-the-balance). A person has to ask
+                       for it: agents run it only after the person said so in the conversation
   check [KEY...]       Fast gate: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
@@ -520,6 +521,23 @@ function printStory(story: Record<string, unknown>, cases: Record<string, unknow
   });
 }
 
+async function testKeys(story: string, items: string[]) {
+  const isPoint = (item: string) => /^\d+$/.test(item);
+  if (!items.some(isPoint)) return items;
+  const cases = (await callTool("get_story_test_cases", { story_key: story })) as { test_cases?: TestCase[]; tests?: TestCase[] };
+  const tests = cases.test_cases ?? cases.tests ?? [];
+  return items.map((item) => {
+    if (!isPoint(item)) return item;
+    const point = Number(item);
+    if (point < 1 || point > tests.length) {
+      throw new CliError(`Test case ${item} doesn't exist: ${story} has ${tests.length ? `test cases 1 to ${tests.length}` : "no test cases"}. \`tesna story ${story}\` lists them.`, EXIT.usage);
+    }
+    const key = tests[point - 1].test_key;
+    if (!key) throw new CliError(`Test case ${point} of ${story} has no test key. Run \`tesna story ${story}\` first, then use the test key it shows.`, EXIT.failed);
+    return key;
+  });
+}
+
 async function readStdin() {
   let data = "";
   for await (const chunk of process.stdin) data += chunk;
@@ -632,9 +650,8 @@ export async function run(argv: string[]): Promise<number> {
     case "agree": {
       const [key, ...rest] = positionals.slice(1);
       if (key && /^\d+$/.test(key)) throw new CliError("Usage: tesna agree [KEY] [points...]. Start with the story key, e.g. tesna agree CHE-12 1 3", EXIT.usage);
-      if (rest.some((p) => !/^[1-9]\d*$/.test(p))) throw new CliError("Points are the numbers of the test cases `tesna story <KEY>` lists: whole numbers from 1, e.g. tesna agree CHE-12 1 3", EXIT.usage);
       if (key && values.spec) throw new CliError("--spec picks a draft to publish, so it only works without a story key.", EXIT.usage);
-      const args = key ? { story_key: key, ...(rest.length && { points: rest.map(Number) }) } : { project: values.project ?? (await projectFromYaml()), spec: values.spec };
+      const args = key ? { story_key: key, ...(rest.length && { test_keys: await testKeys(key, rest) }) } : { project: values.project ?? (await projectFromYaml()), spec: values.spec };
       let res: Record<string, unknown>;
       try {
         res = await callTool("agree", args);

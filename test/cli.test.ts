@@ -485,26 +485,84 @@ test("agree publishes the pending draft, lists the stories and says what to run 
   }
 });
 
-test("agree KEY agrees the assumed points, or only the points you name", async () => {
+const THREE_CASES = {
+  test_cases: [
+    { title: "Shows the balance", test_key: "tes-12.shows-the-balance" },
+    { title: "Rejects an expired card", test_key: "tes-12.rejects-an-expired-card" },
+    { title: "Keeps a zero total", test_key: "tes-12.keeps-a-zero-total" },
+  ],
+};
+const AGREED = { story: "TES-12", agreed: [1, 3], already: [], assumed: [2], message: "Agreed 2 test cases of TES-12. 1 is still assumed." };
+
+test("agree KEY agrees the assumed test cases and looks nothing up", async () => {
   const calls: Call[] = [];
-  const server = await fakeTesna({ agree: { story: "TES-12", agreed: [1, 3], already: [], assumed: [2], message: "Agreed points 1, 3 of TES-12. Point 2 is still assumed." } }, { calls });
+  const server = await fakeTesna({ agree: AGREED }, { calls });
   try {
-    const all = await capture(() => run(["agree", "TES-12"]));
-    assert.equal(all, "Agreed points 1, 3 of TES-12. Point 2 is still assumed.\n");
-    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12" } });
-    await capture(() => run(["agree", "TES-12", "1", "3"]));
-    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12", points: [1, 3] } });
+    assert.equal(await capture(() => run(["agree", "TES-12"])), "Agreed 2 test cases of TES-12. 1 is still assumed.\n");
+    assert.deepEqual(calls, [{ name: "agree", args: { story_key: "TES-12" } }]);
     assert.equal(JSON.parse(await capture(() => run(["agree", "TES-12", "--json"]))).story, "TES-12");
   } finally {
     server.close();
   }
 });
 
-test("points that are not whole numbers from 1 are a usage error before any request", async () => {
+test("agree KEY 1 3 turns the points into test keys, in the order tesna story prints them", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: AGREED, get_story_test_cases: THREE_CASES }, { calls });
+  try {
+    await capture(() => run(["agree", "TES-12", "3", "1"]));
+    assert.deepEqual(calls, [
+      { name: "get_story_test_cases", args: { story_key: "TES-12" } },
+      { name: "agree", args: { story_key: "TES-12", test_keys: ["tes-12.keeps-a-zero-total", "tes-12.shows-the-balance"] } },
+    ]);
+  } finally {
+    server.close();
+  }
+});
+
+test("agree KEY accepts test keys straight away, and mixes them with points", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: AGREED, get_story_test_cases: THREE_CASES }, { calls });
+  try {
+    await capture(() => run(["agree", "TES-12", "tes-12.shows-the-balance", "tes-12.keeps-a-zero-total"]));
+    assert.deepEqual(calls, [{ name: "agree", args: { story_key: "TES-12", test_keys: ["tes-12.shows-the-balance", "tes-12.keeps-a-zero-total"] } }]);
+    calls.length = 0;
+    await capture(() => run(["agree", "TES-12", "2", "tes-12.shows-the-balance"]));
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12", test_keys: ["tes-12.rejects-an-expired-card", "tes-12.shows-the-balance"] } });
+  } finally {
+    server.close();
+  }
+});
+
+test("a point outside the story's test cases is refused by the CLI, naming the range, before agree is called", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: AGREED, get_story_test_cases: THREE_CASES }, { calls });
+  try {
+    for (const point of ["9", "0", "4"]) {
+      await assert.rejects(run(["agree", "TES-12", "1", point]), (e: { code: number; message: string }) => e.code === EXIT.usage && /Test case \d+ doesn't exist: TES-12 has test cases 1 to 3/.test(e.message), point);
+    }
+    assert.equal(calls.filter((c) => c.name === "agree").length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("a test case without a test key in the answer says to run tesna story first, and agree is not called", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ agree: AGREED, get_story_test_cases: { test_cases: [{ title: "Shows the balance", test_key: "tes-12.shows-the-balance" }, { title: "Rejects an expired card" }] } }, { calls });
+  try {
+    await assert.rejects(run(["agree", "TES-12", "1", "2"]), (e: { code: number; message: string }) => e.code === EXIT.failed && /Test case 2 of TES-12 has no test key\. Run `tesna story TES-12` first/.test(e.message));
+    assert.equal(calls.filter((c) => c.name === "agree").length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("a point before the story key, or --spec with a story key, is a usage error before any request", async () => {
   const calls: Call[] = [];
   const server = await fakeTesna({}, { calls });
   try {
-    for (const args of [["TES-12", "0"], ["TES-12", "1.5"], ["TES-12", "two"], ["1", "3"], ["TES-12", "--spec", "Gift cards"]]) {
+    for (const args of [["1", "3"], ["TES-12", "--spec", "Gift cards"]]) {
       await assert.rejects(run(["agree", ...args]), (e: { code: number }) => e.code === EXIT.usage, args.join(" "));
     }
     assert.equal(calls.length, 0);
