@@ -528,6 +528,25 @@ test("agree shows the server's refusal as is, and says plainly when the server i
   }
 });
 
+test("only the server's exact missing-tool text counts as an old server, not any refusal that mentions agree", async () => {
+  for (const refusal of ['Spec "User agreement page" not found', "No such draft: agree it again after publishing"]) {
+    const server = await fakeTesna({ agree: toolError(refusal) });
+    try {
+      await assert.rejects(run(["agree", "--spec", "User agreement page"]), (e: { code: number; message: string }) => e.code === EXIT.failed && e.message === refusal);
+    } finally {
+      server.close();
+    }
+  }
+  const server = await fakeTesna({ create_project: toolError("Unsupported plan for create_project: upgrade to add projects") }, { projects: NO_PROJECTS });
+  try {
+    await inRepo({}, async () => {
+      await assert.rejects(run(["init"]), (e: { code: number; message: string }) => e.message.startsWith("Unsupported plan for create_project: upgrade to add projects\nThis workspace has no projects yet."));
+    });
+  } finally {
+    server.close();
+  }
+});
+
 test("the help text lists agree, says a person has to ask for it, and lists --spec and --name", async () => {
   const help = await capture(() => run(["--help"]));
   assert.match(help, /agree \[KEY\] \[points\.\.\.\]/);

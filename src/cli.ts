@@ -190,7 +190,7 @@ export function ciKeyLink(workspace: Workspace | undefined) {
 }
 
 function notSupported(e: unknown, tool: string) {
-  return e instanceof CliError && e.message.includes(tool) && /unknown|not found|no such|unsupported/i.test(e.message);
+  return e instanceof CliError && e.message.trim() === `Unknown tool: ${tool}`;
 }
 
 export const AGENTS_SECTION = `## Tesna
