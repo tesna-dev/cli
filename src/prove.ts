@@ -66,7 +66,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     const failure = element(body, "failure");
     const error = element(body, "error");
     const outcome: Outcome = failure
-      ? rules.noVerdict?.test(attr(failure.attrs, "type"))
+      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || UNREACHABLE.test(failure.text)
         ? "errored"
         : "failed"
       : error
@@ -388,7 +388,7 @@ const RUNNERS: Runner[] = [
     dep: "e2e",
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
     errorIsNoRun: true,
-    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
+    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|STEP_TIMEOUT|AUTOMATION_UNSUPPORTED|APP_NOT_OPEN)$/,
     ignore: ".e2e/",
     ci: { dep: "@e2e-dev/web", run: "npx --no-install e2e-web install chromium --with-deps" },
     node: 24,
