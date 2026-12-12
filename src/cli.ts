@@ -325,7 +325,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   let created: string | undefined;
   let picked: { key: string; name: string } | undefined;
   if (!projects.length) {
-    if (project) throw new CliError(`No project ${project}: this workspace has no projects yet. Run \`tesna init\` without --project to create one.`, EXIT.usage);
+    if (wanted) throw new CliError(`This workspace${workspace?.name ? ` (${workspace.name})` : ""} doesn't have the project ${wanted}: it has no projects. You are probably signed in to another workspace. Run \`tesna login\` to switch, or remove the project line from tesna.yaml to create a new project here.`, EXIT.usage);
     picked = await firstProject(opts.name, json, opts.dryRun);
     created = picked.name;
   } else {

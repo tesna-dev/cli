@@ -669,8 +669,23 @@ test("init --project in a workspace without projects does not create one behind 
   const server = await fakeTesna({}, { projects: NO_PROJECTS, calls });
   try {
     await inRepo({}, async () => {
-      await assert.rejects(run(["init", "--project", "TES"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /no projects yet/.test(e.message));
+      await assert.rejects(run(["init", "--project", "TES"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /doesn't have the project TES/.test(e.message));
       assert.equal(calls.length, 0);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init in a repo whose tesna.yaml names a project refuses in an empty workspace and changes nothing", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "NEW", name: "x" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\ntest: npm test\n" }, async (dir) => {
+      await assert.rejects(run(["init"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /workspace doesn't have the project TES.*another workspace/.test(e.message));
+      assert.equal(calls.length, 0);
+      assert.equal(await readFile(join(dir, "tesna.yaml"), "utf8"), "project: TES\ntest: npm test\n");
+      assert.equal(existsSync(join(dir, "AGENTS.md")), false);
     });
   } finally {
     server.close();
