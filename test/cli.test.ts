@@ -608,7 +608,7 @@ test("only the server's exact missing-tool text counts as an old server, not any
 test("the help text lists agree, says a person has to ask for it, and lists --spec and --name", async () => {
   const help = await capture(() => run(["--help"]));
   assert.match(help, /agree \[KEY\] \[points\.\.\.\]/);
-  assert.match(help, /A person has to ask for\s+it/);
+  assert.match(help, /A person has to ask\s+for\s+it/);
   for (const option of ["--spec", "--name"]) assert.match(help, new RegExp(option));
 });
 
