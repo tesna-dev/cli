@@ -2,14 +2,16 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseJUnit } from "../../../src/prove.ts";
 
-const root = new URL("../../../", import.meta.url).pathname;
+const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 const MUTATIONS = [
   { breaks: "an error counts as a failed check again", file: "src/prove.ts", from: ": rules.error", to: ': "failed"' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
-  { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || UNREACHABLE.test(failure.text)", to: "" },
+  { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || REFUSED.test(failure.text)", to: "" },
+  { breaks: "an assertion that mentions a refused connection counts as an app that did not answer", file: "src/prove.ts", from: "REFUSED.test(failure.text)", to: "UNREACHABLE.test(failure.text)" },
   { breaks: "a step that ran out of time in e2e counts as a failed check", file: "src/prove.ts", from: "STEP_TIMEOUT|", to: "" },
   { breaks: "a step e2e's model could not judge counts as a failed check", file: "src/prove.ts", from: 'rules.noVerdict?.test(attr(failure.attrs, "type"))', to: "false" },
   { breaks: "an error before the change counts as proof", file: "src/prove.ts", from: 'b === "failed" ? "proven"', to: 'b === "failed" || b === "errored" ? "proven"' },
@@ -37,15 +39,20 @@ function counterexamples() {
   try {
     const failures = new Map<string, string>();
     const results = parseJUnit(readFileSync(report, "utf8"), failures);
-    return new Map([...results].filter(([name]) => !name.startsWith("test.")).map(([name, outcome]) => [name, outcome === "passed" ? 0 : Number(failures.get(name)?.match(/^(\d+) counterexample/)?.[1] ?? Infinity)]));
+    const counts = new Map([...results].filter(([name]) => !name.startsWith("test.")).map(([name, outcome]) => [name, outcome === "passed" ? 0 : Number(failures.get(name)?.match(/^(\d+) counterexample/)?.[1])]));
+    return counts.size ? counts : undefined;
   } catch {
-    return new Map<string, number>();
+    return undefined;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 const baseline = counterexamples();
+if (!baseline) {
+  console.log("The check did not run to a verdict before any break was applied. Run node --test test/prove-verdicts.test.ts and fix that first.");
+  process.exit(1);
+}
 console.log(`Baseline: ${[...baseline].filter(([, n]) => n > 0).map(([name, n]) => `${n} on "${name}"`).join(", ") || "every property holds"}\n`);
 let missed = 0;
 for (const m of MUTATIONS) {
@@ -57,14 +64,20 @@ for (const m of MUTATIONS) {
     continue;
   }
   writeFileSync(path, original.replace(m.from, m.to));
-  let after: Map<string, number>;
+  let after: Map<string, number> | undefined;
   try {
     after = counterexamples();
   } finally {
     writeFileSync(path, original);
   }
-  const caught = [...baseline].filter(([name, n]) => (after.get(name) ?? Infinity) > n).map(([name]) => name);
+  if (!after) {
+    console.log(`CRASHED ${m.breaks}: the check did not run to a verdict, so nothing shows it catching this`);
+    missed++;
+    continue;
+  }
+  const caught = [...baseline].filter(([name, n]) => (after.get(name) ?? 0) > n).map(([name]) => name);
+  const uncounted = [...after].filter(([, n]) => Number.isNaN(n)).map(([name]) => name);
   if (!caught.length) missed++;
-  console.log(`${caught.length ? "CAUGHT" : "MISSED"} ${m.breaks}${caught.length ? `\n       by: ${caught.map((n) => n.replace(/ \(\d+ combinations\)$/, "")).join("\n           ")}` : ""}`);
+  console.log(`${caught.length ? "CAUGHT" : uncounted.length ? "CRASHED" : "MISSED"} ${m.breaks}${!caught.length && uncounted.length ? `: ${uncounted.length} propert${uncounted.length === 1 ? "y" : "ies"} failed without a counterexample count, so nothing shows the check catching this` : ""}${caught.length ? `\n       by: ${caught.map((n) => n.replace(/ \(\d+ combinations\)$/, "")).join("\n           ")}` : ""}`);
 }
 process.exit(missed ? 1 : 0);

@@ -35,6 +35,14 @@ const REPORTS: Report[] = [
   { said: "passed", body: "", checked: () => false, shows: "passed" },
   { said: "was skipped", body: "<skipped/>", checked: () => false, shows: "skipped" },
   { said: "failed an assertion", body: `<failure message="expected 2 to be 3" type="AssertionError">expected 2 to be 3</failure>`, checked: () => true, shows: "failed or errored" },
+  { said: "failed an assertion about a refused connection", body: `<failure message="expected '' to contain 'Could not connect to the server'" type="AssertionError">expected '' to contain 'Could not connect to the server'</failure>`, checked: () => true, shows: "failed or errored" },
+  {
+    said: "failed a check in a test named after a refused connection",
+    body: `<failure message="offline.spec.ts:3:5 shows a banner when the connection refused" type="FAILURE">Error: expect(locator).toBeVisible() failed</failure>`,
+    checked: () => true,
+    shows: "failed or errored",
+    by: (r) => !r.e2e,
+  },
   { said: "threw an error", body: `<error message="o.missing is not a function" type="TypeError"/>`, checked: (r) => r.errorIsCheck, shows: "failed or errored" },
   { said: "errored because the app did not answer", body: `<error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/>`, checked: () => false, shows: "failed or errored" },
   {

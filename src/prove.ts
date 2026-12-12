@@ -47,6 +47,7 @@ function failureText(body: string) {
 }
 
 const UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could not connect to (?:the )?server/i;
+const REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could not connect to (?:the )?server/;
 
 export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp };
 
@@ -66,7 +67,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     const failure = element(body, "failure");
     const error = element(body, "error");
     const outcome: Outcome = failure
-      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || UNREACHABLE.test(failure.text)
+      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text)
         ? "errored"
         : "failed"
       : error
