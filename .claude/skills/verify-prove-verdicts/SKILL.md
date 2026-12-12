@@ -72,13 +72,14 @@ When you add a runner to `RUNNERS` in `src/prove.ts`, add its command to `RUNNER
 | File | Functions | Checked by |
 | --- | --- | --- |
 | `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
-| `src/cli.ts` | `proveWith`: `automated`, `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
+| `src/cli.ts` | `proveWith`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
 
-Last confirmed against commit `8454263e023ee0b53c4e85dfbef0271235deabef` (tesna-dev/cli main).
+Last confirmed against commit `a8d1d3052b9d759abf25167eb3466a90b4d452ca` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
 
-At that commit, two properties fail on findings that were reported, not fixed:
+At `8454263` the check found three breaks. That commit fixes them, and every property holds there:
 
-- Property 1: a base `<failure>` whose text says the connection was refused counts as a failed check, because `parseJUnit` tests `UNREACHABLE` only on `<error>`. Playwright 1.58 and older write every failed test as `<failure type="FAILURE">`, so an app that did not answer on the base is `proven`. e2e's `STEP_TIMEOUT` and `APP_NOT_OPEN` are `<failure>` codes that e2e's docs list as blocked (no product verdict), and they are missing from the e2e `noVerdict` list, so they are `proven` too.
-- Property 7: a story with one proven test case and one test case without a test key exits 0, because `proveWith` leaves `not_automated` out of `ok`. The README says it exits 0 only when every test case is proven or a guard.
+- A base `<failure>` whose text says the connection was refused counted as a failed check, because `parseJUnit` tested `UNREACHABLE` only on `<error>`. Playwright 1.58 and older write every failed test as `<failure type="FAILURE">`.
+- e2e's `STEP_TIMEOUT` and `APP_NOT_OPEN` were missing from the e2e `noVerdict` list. e2e's docs list both as blocked, with no verdict about the product.
+- A story with one proven test case and one test case without a test key exited 0, because `proveWith` left `not_automated` out of `ok`.
 
 Move the sync commit forward only after you have rerun the check and the mutation pass at the new commit and confirmed that `REPORTS`, `RUNNERS` and the coverage record still describe the code. Update the findings list in the same edit.

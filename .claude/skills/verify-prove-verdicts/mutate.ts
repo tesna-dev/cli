@@ -9,6 +9,8 @@ const root = new URL("../../../", import.meta.url).pathname;
 const MUTATIONS = [
   { breaks: "an error counts as a failed check again", file: "src/prove.ts", from: ": rules.error", to: ': "failed"' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
+  { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || UNREACHABLE.test(failure.text)", to: "" },
+  { breaks: "a step that ran out of time in e2e counts as a failed check", file: "src/prove.ts", from: "STEP_TIMEOUT|", to: "" },
   { breaks: "a step e2e's model could not judge counts as a failed check", file: "src/prove.ts", from: 'rules.noVerdict?.test(attr(failure.attrs, "type"))', to: "false" },
   { breaks: "an error before the change counts as proof", file: "src/prove.ts", from: 'b === "failed" ? "proven"', to: 'b === "failed" || b === "errored" ? "proven"' },
   { breaks: "the last target decides, not the worst (find)", file: "src/prove.ts", from: "found = worse(found, outcome);", to: "found = outcome;" },
@@ -22,7 +24,8 @@ const MUTATIONS = [
   { breaks: "isOk accepts any verdict but fails", file: "src/prove.ts", from: 'v.verdict === "proven" || v.verdict === "guard"', to: 'v.verdict !== "fails"' },
   { breaks: "the upload sends the head outcome as the status", file: "src/cli.ts", from: 'isOk(v) || v.after !== "passed" ? v.after : "skipped"', to: "v.after" },
   { breaks: "the upload sends the head outcome as the proof", file: "src/cli.ts", from: "proof: v.verdict,", to: "proof: v.after," },
-  { breaks: "prove exits 0 when any test case is OK", file: "src/cli.ts", from: "automated.length > 0 && automated.every(isOk)", to: "automated.some(isOk)" },
+  { breaks: "prove exits 0 when any test case is OK", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.some(isOk)" },
+  { breaks: "prove leaves test cases without a test out of the exit code", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "automated.length > 0 && automated.every(isOk)" },
 ];
 
 function counterexamples() {
