@@ -96,8 +96,8 @@ function failureText(body) {
 `).slice(0, 12).join(`
 `);
 }
-var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could not connect to (?:the )?server/i;
-var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could not connect to (?:the )?server/;
+var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
+var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
   return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`) } : undefined;

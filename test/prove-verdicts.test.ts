@@ -52,6 +52,10 @@ const REPORTS: Report[] = [
     shows: "failed or errored",
     by: (r) => !r.e2e,
   },
+  ...["Could not connect: Connection refused", "Couldn't connect to server"].flatMap((text): Report[] => [
+    { said: `failed with <failure type="FAILURE"> saying page.goto: ${text}`, body: `<failure message="pay.spec.ts:3:5 pays with a card" type="FAILURE">Error: page.goto: ${text}</failure>`, checked: () => false, shows: "failed or errored", by: (r) => !r.e2e },
+    { said: `errored with page.goto: ${text}`, body: `<error type="Error">page.goto: ${text}</error>`, checked: () => false, shows: "failed or errored" },
+  ]),
   ...E2E_VERDICTS.map((code): Report => ({ said: `failed with ${code}`, body: `<failure message="the total is 0" type="${code}">${code}: the total is 0</failure>`, checked: () => true, shows: "failed or errored", by: (r) => r.e2e })),
   ...E2E_BLOCKED.map((code): Report => ({ said: `failed with ${code}`, body: `<failure message="no verdict" type="${code}">${code}: no verdict</failure>`, checked: () => false, shows: "failed or errored", by: (r) => r.e2e })),
   { said: "errored with APP_UNREACHABLE", body: `<error message="http://localhost:3000 did not answer" type="APP_UNREACHABLE">infrastructure error APP_UNREACHABLE: http://localhost:3000 did not answer</error>`, checked: () => false, shows: "failed or errored", by: (r) => r.e2e },

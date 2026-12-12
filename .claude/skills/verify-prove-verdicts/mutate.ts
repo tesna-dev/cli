@@ -11,6 +11,8 @@ const MUTATIONS = [
   { breaks: "an error counts as a failed check again", file: "src/prove.ts", from: ": rules.error", to: ': "failed"' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
   { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || REFUSED.test(failure.text)", to: "" },
+  { breaks: "WebKit's refused connection on Linux and Windows, written as a failure, counts as a failed check", file: "src/prove.ts", from: "page\\.goto: Could(?: not|n't) connect/", to: "page\\.goto: Could not connect to (?:the )?server/" },
+  { breaks: "WebKit's refused connection on Windows, written as an error, counts as a failed check", file: "src/prove.ts", from: "Could(?: not|n't) connect to (?:the )?server/i", to: "Could not connect to (?:the )?server/i" },
   { breaks: "an assertion that mentions a refused connection counts as an app that did not answer", file: "src/prove.ts", from: "REFUSED.test(failure.text)", to: "UNREACHABLE.test(failure.text)" },
   { breaks: "a step that ran out of time in e2e counts as a failed check", file: "src/prove.ts", from: "STEP_TIMEOUT|", to: "" },
   { breaks: "a step e2e's model could not judge counts as a failed check", file: "src/prove.ts", from: 'rules.noVerdict?.test(attr(failure.attrs, "type"))', to: "false" },
