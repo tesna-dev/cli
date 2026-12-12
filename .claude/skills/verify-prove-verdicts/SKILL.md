@@ -71,15 +71,16 @@ When you add a runner to `RUNNERS` in `src/prove.ts`, add its command to `RUNNER
 
 | File | Functions | Checked by |
 | --- | --- | --- |
-| `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
+| `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `REFUSED`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
 | `src/cli.ts` | `proveWith`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
 
-Last confirmed against commit `a8d1d3052b9d759abf25167eb3466a90b4d452ca` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
+Last confirmed against commit `d32623b1b62cb31a6518347fc6bf488ce0994a83` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
 
 At `8454263` the check found three breaks. That commit fixes them, and every property holds there:
 
+- For a `<failure>`, only the browser's or Node's own error code or a failed `page.goto` counts as an app that did not answer (`REFUSED` in `src/prove.ts`). An assertion that mentions a refused connection is a real failed check.
 - A base `<failure>` whose text says the connection was refused counted as a failed check, because `parseJUnit` tested `UNREACHABLE` only on `<error>`. Playwright 1.58 and older write every failed test as `<failure type="FAILURE">`.
-- e2e's `STEP_TIMEOUT` and `APP_NOT_OPEN` were missing from the e2e `noVerdict` list. e2e's docs list both as blocked, with no verdict about the product.
+- e2e's `STEP_TIMEOUT` and `APP_NOT_OPEN` were missing from the e2e `noVerdict` list. e2e's docs list both under "Blocked on" (`docs/reference/agent.mdx`: automation and test setup), meaning it reached no verdict about the product. A review asked whether a step that times out waiting for behaviour the change adds should count as a failed check. It stays "couldn't run", following e2e's own table; an exact check that times out reports `LOCATOR_NOT_FOUND` or `ACTION_FAILED`, which do count.
 - A story with one proven test case and one test case without a test key exited 0, because `proveWith` left `not_automated` out of `ok`.
 
 Move the sync commit forward only after you have rerun the check and the mutation pass at the new commit and confirmed that `REPORTS`, `RUNNERS` and the coverage record still describe the code. Update the findings list in the same edit.
