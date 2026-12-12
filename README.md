@@ -14,7 +14,7 @@ npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test c
 npx @tesna-dev/cli start TES-12  # claim it
 npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a review link
 npx @tesna-dev/cli agree         # you agreed the draft in chat: publish it
-npx @tesna-dev/cli agree TES-12 1 3   # you agreed points 1 and 3 of a story's test cases
+npx @tesna-dev/cli agree TES-12 1 3   # you agreed test cases 1 and 3 of a story (or give their test keys)
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
 npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
@@ -33,8 +33,11 @@ In CI, set `TESNA_TOKEN` instead.
 ## What `init` writes
 
 If the workspace has no project yet, `init` creates the first one (workspace admins only): with `--name <text>`, or
-the name you type on a terminal (the folder name is the default), or the folder name when there is no terminal.
-`tesna init --dry-run` says which project it would create and creates nothing. When Tesna refuses (you are not
+the name you type on a terminal (the repository name is the default), or the repository name when there is no
+terminal. The repository name comes from the `origin` remote (`acme/gift-shop.git` gives `gift-shop`), else from the
+folder that holds the shared git directory (so a git worktree is named after its repository, not its own folder),
+else from the current folder. If tesna.yaml already names a project and the workspace has none, `init` stops and says
+so (you are probably signed in to another workspace) instead of creating one. `tesna init --dry-run` says which project it would create and creates nothing. When Tesna refuses (you are not
 an admin, or it is an older Tesna), `init` shows the reason and points to the web app.
 
 - `tesna.yaml` with your project key, so commands know where to look, and the test command for the runner it finds
@@ -58,13 +61,18 @@ need to open the review page:
 tesna agree                  # publish the pending draft (--spec "<title or id>" picks one when several are pending)
 tesna agree TES-12           # agree every assumed test case of the story
 tesna agree TES-12 1 3       # agree only test cases 1 and 3, as numbered by `tesna story TES-12`
+tesna agree TES-12 tes-12.shows-the-balance   # or by test key (numbers and keys can be mixed)
 ```
 
-Publishing prints Tesna's message, the stories it created and `Next: tesna start <first key>`. Points are whole
-numbers from 1; anything else is a usage error and nothing is sent. Tesna refuses when agreeing from the chat is
-off for the project, when you are not an admin, when a point is out of range, and when no draft or several are
-pending; the CLI shows its message as is. An older Tesna answers "This Tesna doesn't support agreeing from the chat
-yet." A person has to ask for it: agents should only run `agree` after the person said so in the conversation.
+Publishing prints Tesna's message, the stories it created and `Next: tesna start <first key>`. Numbers are turned
+into test keys by the CLI (it reads the story's test cases in the order `tesna story` prints them and sends
+`test_keys`), so the cases agreed are the ones you named even if their positions change. A number outside the story's
+test cases is refused with the range, and a test case without a test key is refused: run `tesna story TES-12` first.
+Anything that is not a whole number is sent as a test key. Tesna refuses when agreeing from the chat is off for the
+project, when you are not an admin, when a test key isn't in the story, and when no draft or several are pending;
+the CLI shows its message as is. Only the server's exact "Unknown tool: agree" answer means an older Tesna, which
+the CLI reports as "This Tesna doesn't support agreeing from the chat yet." A person has to ask for it: agents
+should only run `agree` after the person said so in the conversation.
 
 `tesna story TES-12` shows, under each test case, `Agreed by Ana in Tesna on 2026-12-10`, `Agreed by Ana in the
 agent's chat on 2026-12-10`, or `Assumed: nobody has agreed it yet`. An older Tesna sends none of that, so nothing
@@ -134,7 +142,7 @@ test cases are proven and which prove nothing.
 `tesna init --ci` writes this workflow for you, with your package manager's install step and, for Playwright or
 e2e, the step that installs their browsers. Then create a CI key and store it with
 `gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings > API keys with the
-dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repo folder>`); an older Tesna gets the two plain
+dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repository name>`); an older Tesna gets the two plain
 steps instead.
 
 ```yaml

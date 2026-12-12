@@ -1074,8 +1074,9 @@ Commands:
   agree [KEY] [points...]
                        Record that test cases are agreed. Without a key, publish the pending draft (--spec
                        picks one when several are pending). With a key, agree that story's assumed test
-                       cases, or only the numbered ones: tesna agree CHE-12 1 3. A person has to ask for
-                       it: agents run it only after the person said so in the conversation
+                       cases, or only the numbered ones (tesna agree CHE-12 1 3) or those with the test
+                       keys you give (tesna agree CHE-12 che-12.shows-the-balance). A person has to ask
+                       for it: agents run it only after the person said so in the conversation
   check [KEY...]       Fast gate: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
@@ -1207,10 +1208,10 @@ var STORE_SECRET = "Store it as a repository secret:  gh secret set TESNA_TOKEN"
 function ciKeyLink(workspace) {
   if (!workspace?.url)
     return;
-  return `${workspace.url.replace(/\/+$/, "")}/settings/api-keys?new=ci&name=${encodeURIComponent(basename(gitRoot() ?? process.cwd()))}`;
+  return `${workspace.url.replace(/\/+$/, "")}/settings/api-keys?new=ci&name=${encodeURIComponent(repoName())}`;
 }
 function notSupported(e, tool) {
-  return e instanceof CliError && e.message.includes(tool) && /unknown|not found|no such|unsupported/i.test(e.message);
+  return e instanceof CliError && e.message.trim() === `Unknown tool: ${tool}`;
 }
 var AGENTS_SECTION = `## Tesna
 
@@ -1353,8 +1354,8 @@ async function init(project, json, opts) {
   let created;
   let picked;
   if (!projects.length) {
-    if (project)
-      throw new CliError(`No project ${project}: this workspace has no projects yet. Run \`tesna init\` without --project to create one.`, EXIT.usage);
+    if (wanted)
+      throw new CliError(`This workspace${workspace?.name ? ` (${workspace.name})` : ""} doesn't have the project ${wanted}: it has no projects. You are probably signed in to another workspace. Run \`tesna login\` to switch, or remove the project line from tesna.yaml to create a new project here.`, EXIT.usage);
     picked = await firstProject(opts.name, json, opts.dryRun);
     created = picked.name;
   } else {
@@ -1433,16 +1434,14 @@ test: ${runner.test}
   };
 }
 async function firstProject(name, json, dryRun) {
-  const folder2 = basename(gitRoot() ?? process.cwd());
+  const folder2 = repoName();
   const asked = name ?? (!json && process.stdin.isTTY ? await ask(`Name for your first project [${folder2}]: `) : "");
   const chosen = asked.trim() || folder2;
   if (dryRun)
     return { key: "", name: chosen };
+  let res;
   try {
-    const res = await callTool("create_project", { name: chosen });
-    if (typeof res.key !== "string")
-      throw new CliError("Tesna created a project but didn't say its key.", EXIT.failed);
-    return { key: res.key, name: String(res.name ?? chosen) };
+    res = await callTool("create_project", { name: chosen });
   } catch (e) {
     if (!(e instanceof CliError) || e.code !== EXIT.failed)
       throw e;
@@ -1450,6 +1449,9 @@ async function firstProject(name, json, dryRun) {
     throw new CliError(`${reason}
 This workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
   }
+  if (typeof res.key !== "string")
+    throw new CliError("Tesna created the project but didn't say its key. Run `tesna init` again to pick it up: don't create another.", EXIT.failed);
+  return { key: res.key, name: String(res.name ?? chosen) };
 }
 var shown = (path) => relative2(process.cwd(), resolve(path)).split(sep).join("/");
 async function ignoreLine(folder2) {
@@ -1506,6 +1508,20 @@ ${TEST_EXAMPLES}`);
 Next: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.
 ` + "See what's ready to build with `tesna todo`.");
 }
+function gitOut(args) {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+function repoName() {
+  const fromRemote = gitOut(["remote", "get-url", "origin"]).replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).pop();
+  if (fromRemote)
+    return fromRemote;
+  const common = gitOut(["rev-parse", "--git-common-dir"]);
+  return basename(common ? dirname4(resolve(common)) : process.cwd());
+}
 function gitRoot() {
   try {
     return execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -1554,6 +1570,25 @@ ${i + 1}. ${t.title}`);
     if (t.preconditions)
       console.log(`   Preconditions: ${t.preconditions}`);
     (t.steps ?? []).forEach((step, n) => console.log(`   ${n + 1}) ${step.action}${step.test_data ? ` [${step.test_data}]` : ""} -> ${step.expected}`));
+  });
+}
+async function testKeys(story, items) {
+  const isPoint = (item) => /^\d+$/.test(item);
+  if (!items.some(isPoint))
+    return items;
+  const cases = await callTool("get_story_test_cases", { story_key: story });
+  const tests = cases.test_cases ?? cases.tests ?? [];
+  return items.map((item) => {
+    if (!isPoint(item))
+      return item;
+    const point = Number(item);
+    if (point < 1 || point > tests.length) {
+      throw new CliError(`Test case ${item} doesn't exist: ${story} has ${tests.length ? `test cases 1 to ${tests.length}` : "no test cases"}. \`tesna story ${story}\` lists them.`, EXIT.usage);
+    }
+    const key = tests[point - 1].test_key;
+    if (!key)
+      throw new CliError(`Test case ${point} of ${story} has no test key. Run \`tesna story ${story}\` first, then use the test key it shows.`, EXIT.failed);
+    return key;
   });
 }
 async function readStdin() {
@@ -1677,11 +1712,9 @@ Once it's published, find the stories with \`tesna todo\`.`));
       const [key, ...rest] = positionals.slice(1);
       if (key && /^\d+$/.test(key))
         throw new CliError("Usage: tesna agree [KEY] [points...]. Start with the story key, e.g. tesna agree CHE-12 1 3", EXIT.usage);
-      if (rest.some((p) => !/^[1-9]\d*$/.test(p)))
-        throw new CliError("Points are the numbers of the test cases `tesna story <KEY>` lists: whole numbers from 1, e.g. tesna agree CHE-12 1 3", EXIT.usage);
       if (key && values.spec)
         throw new CliError("--spec picks a draft to publish, so it only works without a story key.", EXIT.usage);
-      const args = key ? { story_key: key, ...rest.length && { points: rest.map(Number) } } : { project: values.project ?? await projectFromYaml(), spec: values.spec };
+      const args = key ? { story_key: key, ...rest.length && { test_keys: await testKeys(key, rest) } } : { project: values.project ?? await projectFromYaml(), spec: values.spec };
       let res;
       try {
         res = await callTool("agree", args);
