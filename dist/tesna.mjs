@@ -1350,6 +1350,11 @@ async function init(project, json, opts) {
   const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
+  const root = gitRoot();
+  if (opts.ci && !root)
+    throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+  const hookPath = join5(root ?? process.cwd(), ".claude", "settings.json");
+  const hookText = opts.hooks ? withStopHook(await readText(hookPath) ?? "") : null;
   const { projects, workspace } = await listProjects();
   let created;
   let picked;
@@ -1375,7 +1380,6 @@ async function init(project, json, opts) {
   }
   const runner = config.test ? undefined : await findRunner();
   const test = config.test ?? runner?.test ?? null;
-  const root = gitRoot();
   const writes = [];
   const put = async (path, text) => {
     if (await readText(path) !== text)
@@ -1392,18 +1396,14 @@ test: ${runner.test}
     writes.push(ignored);
   let hookFile;
   if (opts.hooks) {
-    const path = join5(root ?? process.cwd(), ".claude", "settings.json");
-    const next = withStopHook(await readText(path) ?? "");
-    if (next)
-      writes.push({ path, text: next });
-    hookFile = { file: shown(path), added: next !== null };
+    if (hookText)
+      writes.push({ path: hookPath, text: hookText });
+    hookFile = { file: shown(hookPath), added: hookText !== null };
   }
   const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   let ci;
-  if (opts.ci) {
-    if (!root)
-      throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+  if (opts.ci && root) {
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
     if (path)
       writes.push({ path: join5(root, path), text: workflow(root, sub, test ?? "") });
@@ -1582,6 +1582,12 @@ async function testKeys(story, items) {
     if (!isPoint(item))
       return item;
     const point = Number(item);
+    const keyed = tests.find((t) => t.test_key === item);
+    if (keyed && tests[point - 1] && tests[point - 1] !== keyed) {
+      throw new CliError(`${item} could mean test case ${point} or the test case whose test key is ${item}. Use the test key of the one you mean, or change the test key ${item} in Tesna.`, EXIT.usage);
+    }
+    if (keyed)
+      return item;
     if (point < 1 || point > tests.length) {
       throw new CliError(`Test case ${item} doesn't exist: ${story} has ${tests.length ? `test cases 1 to ${tests.length}` : "no test cases"}. \`tesna story ${story}\` lists them.`, EXIT.usage);
     }

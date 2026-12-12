@@ -547,6 +547,20 @@ test("a point outside the story's test cases is refused by the CLI, naming the r
   }
 });
 
+test("a test key made of digits is taken as a key, and refused when it could also be another test case's number", async () => {
+  const calls: Call[] = [];
+  const cases = { test_cases: [{ title: "A", test_key: "tes-12.a" }, { title: "B", test_key: "3" }, { title: "C", test_key: "4521" }] };
+  const server = await fakeTesna({ agree: AGREED, get_story_test_cases: cases }, { calls });
+  try {
+    await capture(() => run(["agree", "TES-12", "4521", "1"]));
+    assert.deepEqual(calls.at(-1), { name: "agree", args: { story_key: "TES-12", test_keys: ["4521", "tes-12.a"] } });
+    await assert.rejects(run(["agree", "TES-12", "3"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /3 could mean test case 3 or the test case whose test key is 3/.test(e.message));
+    assert.equal(calls.filter((c) => c.name === "agree").length, 1);
+  } finally {
+    server.close();
+  }
+});
+
 test("a test case without a test key in the answer says to run tesna story first, and agree is not called", async () => {
   const calls: Call[] = [];
   const server = await fakeTesna({ agree: AGREED, get_story_test_cases: { test_cases: [{ title: "Shows the balance", test_key: "tes-12.shows-the-balance" }, { title: "Rejects an expired card" }] } }, { calls });
@@ -696,6 +710,23 @@ test("init --dry-run says which project it would create and creates nothing", as
       const body = JSON.parse(await capture(() => run(["init", "--dry-run", "--json"])));
       assert.equal(body.project, null);
       assert.equal(body.created, basename(dir));
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("init creates no project when --ci or --hooks can't go ahead", async () => {
+  const calls: Call[] = [];
+  const server = await fakeTesna({ create_project: { id: "p1", key: "GS", name: "Gift Shop" } }, { projects: NO_PROJECTS, calls });
+  try {
+    await inRepo({}, async (dir) => {
+      await assert.rejects(run(["init", "--ci", "--name", "Gift Shop"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /needs a git repository/.test(e.message));
+      await mkdir(join(dir, ".claude"));
+      await writeFile(join(dir, ".claude", "settings.json"), "[1]");
+      await assert.rejects(run(["init", "--hooks", "--name", "Gift Shop"]));
+      assert.deepEqual(calls, []);
+      assert.equal(existsSync(join(dir, "tesna.yaml")), false);
     });
   } finally {
     server.close();

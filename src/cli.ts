@@ -322,6 +322,10 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   const existing = here ?? "";
   const config = parseYaml(existing);
   const wanted = project ?? config.project;
+  const root = gitRoot();
+  if (opts.ci && !root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+  const hookPath = join(root ?? process.cwd(), ".claude", "settings.json");
+  const hookText = opts.hooks ? withStopHook((await readText(hookPath)) ?? "") : null;
   const { projects, workspace } = await listProjects();
   let created: string | undefined;
   let picked: { key: string; name: string } | undefined;
@@ -342,7 +346,6 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   }
   const runner = config.test ? undefined : await findRunner();
   const test = config.test ?? runner?.test ?? null;
-  const root = gitRoot();
   const writes: { path: string; text: string }[] = [];
   const put = async (path: string, text: string) => {
     if ((await readText(path)) !== text) writes.push({ path, text });
@@ -354,16 +357,13 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   if (ignored) writes.push(ignored);
   let hookFile: { file: string; added: boolean } | undefined;
   if (opts.hooks) {
-    const path = join(root ?? process.cwd(), ".claude", "settings.json");
-    const next = withStopHook((await readText(path)) ?? "");
-    if (next) writes.push({ path, text: next });
-    hookFile = { file: shown(path), added: next !== null };
+    if (hookText) writes.push({ path: hookPath, text: hookText });
+    hookFile = { file: shown(hookPath), added: hookText !== null };
   }
   const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   let ci: { file: string; added: boolean; inTheWay?: boolean } | undefined;
-  if (opts.ci) {
-    if (!root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+  if (opts.ci && root) {
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
     if (path) writes.push({ path: join(root, path), text: workflow(root, sub, test ?? "") });
     ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
@@ -529,6 +529,11 @@ async function testKeys(story: string, items: string[]) {
   return items.map((item) => {
     if (!isPoint(item)) return item;
     const point = Number(item);
+    const keyed = tests.find((t) => t.test_key === item);
+    if (keyed && tests[point - 1] && tests[point - 1] !== keyed) {
+      throw new CliError(`${item} could mean test case ${point} or the test case whose test key is ${item}. Use the test key of the one you mean, or change the test key ${item} in Tesna.`, EXIT.usage);
+    }
+    if (keyed) return item;
     if (point < 1 || point > tests.length) {
       throw new CliError(`Test case ${item} doesn't exist: ${story} has ${tests.length ? `test cases 1 to ${tests.length}` : "no test cases"}. \`tesna story ${story}\` lists them.`, EXIT.usage);
     }
