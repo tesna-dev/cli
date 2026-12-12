@@ -186,7 +186,7 @@ export const STORE_SECRET = "Store it as a repository secret:  gh secret set TES
 
 export function ciKeyLink(workspace: Workspace | undefined) {
   if (!workspace?.url) return undefined;
-  return `${workspace.url.replace(/\/+$/, "")}/settings/api-keys?new=ci&name=${encodeURIComponent(basename(gitRoot() ?? process.cwd()))}`;
+  return `${workspace.url.replace(/\/+$/, "")}/settings/api-keys?new=ci&name=${encodeURIComponent(repoName())}`;
 }
 
 function notSupported(e: unknown, tool: string) {
@@ -392,7 +392,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
 }
 
 async function firstProject(name: string | undefined, json: boolean, dryRun: boolean) {
-  const folder = basename(gitRoot() ?? process.cwd());
+  const folder = repoName();
   const asked = name ?? (!json && process.stdin.isTTY ? await ask(`Name for your first project [${folder}]: `) : "");
   const chosen = asked.trim() || folder;
   if (dryRun) return { key: "", name: chosen };
@@ -456,6 +456,21 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
     "\nNext: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.\n" +
       "See what's ready to build with `tesna todo`.",
   );
+}
+
+function gitOut(args: string[]) {
+  try {
+    return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return "";
+  }
+}
+
+export function repoName() {
+  const fromRemote = gitOut(["remote", "get-url", "origin"]).replace(/\/+$/, "").replace(/\.git$/, "").split(/[/:\\]/).pop();
+  if (fromRemote) return fromRemote;
+  const common = gitOut(["rev-parse", "--git-common-dir"]);
+  return basename(common ? dirname(resolve(common)) : process.cwd());
 }
 
 export function gitRoot() {

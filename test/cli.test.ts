@@ -710,6 +710,54 @@ test("init in a repo whose tesna.yaml names a project refuses in an empty worksp
   }
 });
 
+test("the first project is named after the repository: its origin remote, else the folder holding the shared git directory, else the folder", async () => {
+  const server = await fakeTesna({}, { projects: NO_PROJECTS });
+  const nameIn = async () => JSON.parse(await capture(() => run(["init", "--dry-run", "--json"]))).created;
+  const git = (dir: string, ...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: dir, stdio: "ignore" });
+  try {
+    for (const [remote, name] of [["https://github.com/acme/gift-shop.git", "gift-shop"], ["git@github.com:acme/gift-shop.git", "gift-shop"], ["https://github.com/acme/gift-shop/", "gift-shop"], ["ssh://git@host:2222/acme/gift-shop", "gift-shop"]]) {
+      await inRepo({}, async (dir) => {
+        git(dir, "init", "-q", "-b", "main");
+        git(dir, "remote", "add", "origin", remote);
+        assert.equal(await nameIn(), name, remote);
+      });
+    }
+    await inRepo({}, async (root) => {
+      const main = join(root, "gift-main");
+      await mkdir(main);
+      git(main, "init", "-q", "-b", "main");
+      git(main, "commit", "-q", "--allow-empty", "-m", "x");
+      git(main, "worktree", "add", "-q", join(root, "fix-abc"));
+      process.chdir(join(root, "fix-abc"));
+      assert.equal(await nameIn(), "gift-main");
+    });
+    await inRepo({}, async (dir) => {
+      assert.equal(await nameIn(), basename(dir));
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("the CI key link names the repository, not the worktree folder", async () => {
+  const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace: WORKSPACE } });
+  try {
+    await inRepo({}, async (root) => {
+      const main = join(root, "gift-main");
+      await mkdir(main);
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: main, stdio: "ignore" });
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "x");
+      git("worktree", "add", "-q", join(root, "fix-abc"));
+      process.chdir(join(root, "fix-abc"));
+      const body = JSON.parse(await capture(() => run(["init", "--dry-run", "--json"])));
+      assert.match(body.keyLink, /&name=gift-main$/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
 const WORKSPACE = { name: "Acme", slug: "acme", url: "https://app.example.test/acme" };
 
 test("init --ci links to the prefilled CI key dialog when the server names the workspace, and keeps the two steps when it doesn't", async () => {
@@ -755,7 +803,7 @@ test("doctor links to the prefilled CI key dialog when the TESNA_TOKEN secret is
           await capture(() => run(["init", "--ci"]));
           const out = await capture(() => run(["doctor"]));
           assert.match(out, /! No TESNA_TOKEN among the repository's secrets\n/);
-          if (workspace) assert.match(out, new RegExp(`Create the CI key: ${WORKSPACE.url.replace(/[./]/g, "\\$&")}/settings/api-keys\\?new=ci&name=${basename(dir)}\\n {4}Store it as a repository secret: {2}gh secret set TESNA_TOKEN`));
+          if (workspace) assert.match(out, new RegExp(`Create the CI key: ${WORKSPACE.url.replace(/[./]/g, "\\$&")}/settings/api-keys\\?new=ci&name=app\\n {4}Store it as a repository secret: {2}gh secret set TESNA_TOKEN`));
           else assert.match(out, /create a CI key in Tesna \(Settings > API keys\), then gh secret set TESNA_TOKEN/);
         });
       } finally {
