@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { existsSync } from "node:fs";
@@ -8,7 +8,8 @@ import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
 import { tesnaWorkflow, WORKFLOW, workflow, workflowPath } from "./ci.ts";
-import { doctor } from "./doctor.ts";
+import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
+import { doctor, secretIsSet } from "./doctor.ts";
 import { publish } from "./github.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
@@ -17,13 +18,18 @@ import { tamperFlags } from "./tamper.ts";
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
 const DEFAULT_URL = "https://app.tesna.dev";
+const DEMO = "npx @tesna-dev/cli demo";
 const configPath = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tesna", "config.json");
 
 const HELP = `tesna: stories and their approved test cases, from your terminal and your agent
 
+See a proof without an account: ${DEMO}
+
 Usage: tesna <command> [options]
 
 Commands:
+  demo [--keep]        Prove a small change in a repository made in a temp folder: no account, no network.
+                       Shows what proven, guard and proves nothing look like. --keep leaves the folder
   init [--hooks] [--ci] [--name <text>]
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
@@ -67,6 +73,7 @@ Options:
   --hooks              With init, add the Stop hook to .claude/settings.json
   --ci                 With init, add .github/workflows/tesna.yml
   --dry-run            With init, list the files it would write and write nothing
+  --keep               With demo, keep the temp repository and print where it is
   --help               Show help
   --version            Show the installed version
 
@@ -130,7 +137,7 @@ export async function settings() {
 
 export async function request(path: string, init: RequestInit = {}) {
   const { token, url } = await settings();
-  if (!token) throw new CliError("Not signed in. Run `tesna init`, or set TESNA_TOKEN.", EXIT.usage);
+  if (!token) throw new CliError(`Not signed in. Run \`tesna init\`, or set TESNA_TOKEN.\nTo see a proof without an account: ${DEMO}`, EXIT.usage);
   let res: Response;
   try {
     res = await fetch(`${url}${path}`, {
@@ -425,6 +432,21 @@ async function ignoreLine(folder: string) {
   return { path, text: `${text}${text && !text.endsWith("\n") ? "\n" : ""}${folder}\n` };
 }
 
+export async function offerSecret(
+  ci: { added: boolean } | undefined,
+  { json, dryRun, root }: { json: boolean; dryRun: boolean; root: string | null },
+  io = { tty: Boolean(process.stdin.isTTY && process.stdout.isTTY), ask },
+) {
+  if (!ci?.added || !root || json || dryRun || !io.tty || (await secretIsSet(root)) !== false) return;
+  if (!/^y(es)?$/i.test(await io.ask("\nSet TESNA_TOKEN now? gh will ask you for the key. [y/N] ").catch(() => ""))) return;
+  const code = await new Promise<number>((done) => {
+    spawn("gh", ["secret", "set", "TESNA_TOKEN"], { cwd: root, stdio: "inherit" })
+      .on("error", () => done(1))
+      .on("close", (c) => done(c ?? 1));
+  });
+  console.log(code === 0 ? "Saved the TESNA_TOKEN secret." : "gh couldn't set it. Run it yourself:  gh secret set TESNA_TOKEN");
+}
+
 function printInit(res: Awaited<ReturnType<typeof init>>) {
   const names = res.would ?? res.wrote;
   const verb = res.would ? "Would write" : "Wrote";
@@ -563,6 +585,7 @@ export async function run(argv: string[]): Promise<number> {
       hooks: { type: "boolean" },
       ci: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      keep: { type: "boolean" },
       name: { type: "string" },
       spec: { type: "string" },
       env: { type: "string" },
@@ -592,8 +615,10 @@ export async function run(argv: string[]): Promise<number> {
       return EXIT.ok;
     }
     case "init": {
-      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun: Boolean(values["dry-run"]), name: values.name });
+      const dryRun = Boolean(values["dry-run"]);
+      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun, name: values.name });
       out(res, () => printInit(res));
+      await offerSecret(res.ci, { json, dryRun, root: gitRoot() });
       return EXIT.ok;
     }
     case "doctor":
@@ -678,6 +703,8 @@ export async function run(argv: string[]): Promise<number> {
     }
     case "prove":
       return prove(positionals.slice(1), values, json);
+    case "demo":
+      return demo(json, Boolean(values.keep));
     default:
       throw new CliError(`Unknown command "${command}". Run \`tesna --help\`.`, EXIT.usage);
   }
@@ -692,8 +719,47 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   }
 }
 
-async function proveWith(keys: string[], values: { base?: string; env?: string; project?: string; verbose?: boolean }, json: boolean, live: ReturnType<typeof progress>) {
-  const say = json ? () => {} : live.set;
+type ProveValues = { base?: string; env?: string; project?: string; verbose?: boolean };
+type ProvePlan = {
+  project: string;
+  sub: string;
+  config: { test: string; tests?: string; install?: string; env?: string };
+  cases: (refs: string) => Promise<{ stories: string[]; cases: Case[] }>;
+  local?: boolean;
+};
+
+async function demo(json: boolean, keep: boolean) {
+  const live = progress(process.stderr);
+  const repo = await createDemo();
+  const cwd = process.cwd();
+  let kept = false;
+  try {
+    process.chdir(repo.dir);
+    const plan: ProvePlan = { project: "DEMO", sub: "", config: { test: repo.test }, local: true, cases: async () => ({ stories: [DEMO_STORY], cases: repo.cases }) };
+    const { verdicts } = await proveRun(plan, { base: repo.base }, json, live);
+    const good = verdicts.map((v) => v.verdict).join() === DEMO_VERDICTS;
+    if (good && !json) {
+      console.log(
+        "\nproven: failed before the change, passes after it.\n" +
+          "guard: must keep passing. Not expected to fail first.\n" +
+          "proves nothing: passes without the change too. On purpose, so this demo exits 0.\n" +
+          "Try it on your own project: npx @tesna-dev/cli init",
+      );
+    }
+    if (keep) {
+      (json ? console.error : console.log)(`\nKept the demo repository: ${repo.dir}`);
+      kept = true;
+    }
+    if (!good) throw new CliError("The demo didn't give the three verdicts it should. It needs git and Node 20 or newer.", EXIT.failed);
+    return EXIT.ok;
+  } finally {
+    live.stop();
+    process.chdir(cwd);
+    if (!kept) await rm(repo.dir, { recursive: true, force: true });
+  }
+}
+
+async function proveWith(keys: string[], values: ProveValues, json: boolean, live: ReturnType<typeof progress>) {
   const { config, sub } = await findConfig();
   const project = values.project ?? config.project;
   if (!project) throw new CliError("No project. Run `tesna init` first.", EXIT.usage);
@@ -704,6 +770,37 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
       EXIT.usage,
     );
   }
+  const plan: ProvePlan = {
+    project,
+    sub,
+    config: { ...config, test: config.test },
+    cases: async (refs) => {
+      const stories = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(refs, project);
+      if (!stories.length) {
+        throw new CliError(`No story to prove. Pass keys (tesna prove ${project}-12), or name the story in the branch or a commit.`, EXIT.usage);
+      }
+      const cases: Case[] = [];
+      for (const story of stories) {
+        const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          title?: string;
+          test_cases?: { title: string; test_key: string | null; guard?: boolean }[];
+        };
+        if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+        for (const t of body.test_cases ?? []) {
+          cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
+        }
+      }
+      return { stories, cases };
+    },
+  };
+  return (await proveRun(plan, values, json, live)).ok ? EXIT.ok : EXIT.failed;
+}
+
+async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, live: ReturnType<typeof progress>) {
+  const say = json ? () => {} : live.set;
+  const { project, sub, config, local } = plan;
   say("Setting up checkouts of the base commit and of yours");
   let proof;
   try {
@@ -719,30 +816,14 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
   } catch (e) {
     throw new CliError(e instanceof Error ? e.message : String(e), EXIT.usage);
   }
-  const wanted = keys.length ? keys.map((k) => k.toUpperCase()) : storyKeys(proof.refs, project);
-  if (!wanted.length) {
-    throw new CliError(`No story to prove. Pass keys (tesna prove ${project}-12), or name the story in the branch or a commit.`, EXIT.usage);
-  }
-  const cases: Case[] = [];
-  for (const story of wanted) {
-    const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
-    const body = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      title?: string;
-      test_cases?: { title: string; test_key: string | null; guard?: boolean }[];
-    };
-    if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
-    for (const t of body.test_cases ?? []) {
-      cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
-    }
-  }
+  const { stories: wanted, cases } = await plan.cases(proof.refs);
   const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = verdicts.length > 0 && verdicts.every(isOk);
 
-  const { token } = await settings();
-  const commit = prHeadSha() ?? proof.head;
+  const token = local ? undefined : (await settings()).token;
+  const commit = (!local && prHeadSha()) || proof.head;
   let uploaded: number | undefined;
   if (token?.startsWith("tsn_") && reportable.length) {
     say("Sending the results to Tesna");
@@ -767,8 +848,8 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
   const flags = tamperFlags(proof.testDiff, cases.map((c) => c.test_key));
   const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
   const count = (kind: string) => verdicts.filter((v) => v.verdict === kind).length;
-  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
-  if (process.env.GITHUB_OUTPUT) {
+  if (!local && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
+  if (!local && process.env.GITHUB_OUTPUT) {
     await appendFile(
       process.env.GITHUB_OUTPUT,
       `proven=${count("proven")}\ntotal=${verdicts.length - count("guard")}\nguards=${count("guard")}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`,
@@ -781,6 +862,6 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
     if (uploaded !== undefined) console.log(`\nUploaded ${uploaded} results for ${commit.slice(0, 7)}.`);
     else if (token?.startsWith("tsp_")) console.log("\nResults are recorded when this runs in CI with a CI key (tsn_).");
   }
-  await publish(result, process.env, sub);
-  return ok ? EXIT.ok : EXIT.failed;
+  if (!local) await publish(result, process.env, sub);
+  return result;
 }

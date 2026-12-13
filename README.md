@@ -5,9 +5,21 @@ Stories and their approved test cases, from your terminal and your coding agent.
 [Tesna](https://tesna.dev) keeps each story with test cases agreed before any code. This CLI lets you, your
 coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI work with them.
 
+See a proof in about 20 seconds. No account, no sign-in, no network:
+
+```sh
+npx @tesna-dev/cli demo
+```
+
+It makes a tiny repository in a temp folder with one change and three agreed test cases, runs the real `prove` on it
+and deletes the folder. One test failed before the change and passes after it (proven). One is a guard that must keep
+passing. One passes even without the change, so it proves nothing. `--keep` leaves the folder to look at, `--json`
+gives the verdicts as data. The demo exits 0 even though one row proves nothing: that row is the point.
+
 ```sh
 npm install -g @tesna-dev/cli   # or use npx @tesna-dev/cli <command>
 
+npx @tesna-dev/cli demo          # see a proof on a throwaway repository: no account
 npx @tesna-dev/cli init          # sign in, pick (or create) the project, write tesna.yaml (project and test command), add a Tesna section to AGENTS.md
 npx @tesna-dev/cli todo          # stories ready to work on
 npx @tesna-dev/cli story TES-12  # the story, its acceptance criteria and test cases
