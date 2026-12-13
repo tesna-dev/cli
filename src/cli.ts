@@ -182,7 +182,7 @@ export async function callTool(name: string, args: Record<string, unknown>) {
   }
 }
 
-export type Workspace = { name: string; slug: string; url: string };
+export type Workspace = { name: string; slug: string; url: string; role?: string };
 
 export async function listProjects() {
   const res = await request("/api/v1/projects");
@@ -206,7 +206,7 @@ export const AGENTS_SECTION = `## Tesna
 Stories and their approved test cases live in Tesna. Use the \`tesna\` CLI (\`npx @tesna-dev/cli --help\`, or \`tesna\` after \`npm install -g @tesna-dev/cli\`):
 
 - When I describe a new feature or hand you a ticket, draft stories, test cases and open questions with \`npx @tesna-dev/cli draft\` (see \`npx @tesna-dev/cli draft --help\`) and give me the review link before writing code. Once I publish the draft, its stories are in To Do: list them with \`npx @tesna-dev/cli todo\`.
-- When I agree test cases in this chat, record it with \`npx @tesna-dev/cli agree\` (a draft) or \`npx @tesna-dev/cli agree <KEY> [points]\` (a story). Only run it after I said so in this conversation, and tell me what you recorded. If it is refused, give me the link it prints so I can approve in Tesna.
+- When I agree test cases in this chat, record it with \`npx @tesna-dev/cli agree\` (a draft) or \`npx @tesna-dev/cli agree <KEY> [points]\` (a story). Only run it after I said so in this conversation, and tell me what you recorded. If it is refused, tell me what it says.
 - Before coding a story, claim it with \`npx @tesna-dev/cli start <KEY>\` and read it with \`npx @tesna-dev/cli story <KEY> --json\`. Build until its test cases pass.
 - While you work, run \`npx @tesna-dev/cli check\`: it runs the tests you changed and lists the test cases that still have no passing test. Don't call the work done before it passes.
 - Write an automated test for each test case and put its test key in the test's name, e.g. \`test("tes-12.shows-the-balance shows the balance", ...)\`. Then link the file with \`npx @tesna-dev/cli link <TEST_KEY> <file>\`.
@@ -396,6 +396,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     name: picked.name,
     agree_in_chat: picked.agree_in_chat,
     agentsLink: workspace?.url && `${workspace.url.replace(/\/+$/, "")}/settings/agents`,
+    admin: workspace?.role === undefined ? undefined : workspace.role === "owner" || workspace.role === "admin",
     test,
     runner: runner?.name,
     needs: runner?.needs,
@@ -416,7 +417,7 @@ async function firstProject(name: string | undefined, json: boolean, dryRun: boo
     throw new CliError(`${reason}\nThis workspace has no projects yet. Create one at ${(await settings()).url}, then run \`tesna init\` again.`, EXIT.failed);
   }
   if (typeof res.key !== "string") throw new CliError("Tesna created the project but didn't say its key. Run `tesna init` again to pick it up: don't create another.", EXIT.failed);
-  return { key: res.key, name: String(res.name ?? chosen) };
+  return { key: res.key, name: String(res.name ?? chosen), agree_in_chat: typeof res.agree_in_chat === "boolean" ? res.agree_in_chat : undefined };
 }
 
 const shown = (path: string) => relative(process.cwd(), resolve(path)).split(sep).join("/");
@@ -462,11 +463,13 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
   if (res.runner) console.log(`\nFound ${res.runner}. tesna prove will run:\n  ${res.test}\nChange the test line in tesna.yaml if your tests run another way.`);
   if (res.needs) console.log(`${res.runner} needs ${res.needs} to write its report: npm install -D ${res.needs}`);
   if (!res.test) console.log(`\nNo test runner found. Before tesna prove, add your test command to tesna.yaml, e.g.\n${TEST_EXAMPLES}`);
-  if (res.agree_in_chat !== undefined && !res.would) {
+  if (res.agree_in_chat !== undefined && res.admin !== undefined && !res.would) {
     console.log(
-      res.agree_in_chat
-        ? `\nAgreeing from your agent's chat is on for ${res.name}: when you say you agree, your agent records it with tesna agree, in your name.${res.agentsLink ? `\n  Turn it off: ${res.agentsLink}` : ""}`
-        : `\nAgreeing from your agent's chat is off for ${res.name}: you approve drafts in Tesna, and tesna agree is refused.${res.agentsLink ? `\n  To let your agent record your agreement, turn it on: ${res.agentsLink}` : ""}`,
+      !res.admin
+        ? "\nOnly a workspace owner or admin can agree test cases, in Tesna or from the agent's chat. Your agent can still draft them."
+        : res.agree_in_chat
+          ? `\nAgreeing from your agent's chat is on for ${res.name}: when you say you agree, your agent records it with tesna agree, in your name.${res.agentsLink ? `\n  Turn it off: ${res.agentsLink}` : ""}`
+          : `\nAgreeing from your agent's chat is off for ${res.name}: you approve drafts in Tesna, and tesna agree is refused.${res.agentsLink ? `\n  To let your agent record your agreement, turn it on: ${res.agentsLink}` : ""}`,
     );
   }
   if (res.ciHint) console.log("\nTo prove every pull request in CI, run `tesna init --ci`. Check the setup any time with `tesna doctor`.");
