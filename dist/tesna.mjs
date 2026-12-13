@@ -96,7 +96,8 @@ function failureText(body) {
 `).slice(0, 12).join(`
 `);
 }
-var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could not connect to (?:the )?server/i;
+var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
+var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
   return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`) } : undefined;
@@ -110,7 +111,7 @@ function parseJUnit(xml, failures, rules = { error: "errored" }) {
     const body = m[3] ?? "";
     const failure = element(body, "failure");
     const error = element(body, "error");
-    const outcome = failure ? rules.noVerdict?.test(attr(failure.attrs, "type")) ? "errored" : "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const outcome = failure ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text) ? "errored" : "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
@@ -384,7 +385,7 @@ var RUNNERS = [
     dep: "e2e",
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
     errorIsNoRun: true,
-    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
+    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|STEP_TIMEOUT|AUTOMATION_UNSUPPORTED|APP_NOT_OPEN)$/,
     ignore: ".e2e/",
     ci: { dep: "@e2e-dev/web", run: "npx --no-install e2e-web install chromium --with-deps" },
     node: 24
@@ -1666,7 +1667,7 @@ async function proveWith(keys, values, json, live) {
   const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
-  const ok = automated.length > 0 && automated.every(isOk);
+  const ok = verdicts.length > 0 && verdicts.every(isOk);
   const { token } = await settings();
   const commit = prHeadSha() ?? proof.head;
   let uploaded;

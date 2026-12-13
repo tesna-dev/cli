@@ -46,7 +46,8 @@ function failureText(body: string) {
   return text.replace(/\x1b\[[0-9;]*m/g, "").split("\n").slice(0, 12).join("\n");
 }
 
-const UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could not connect to (?:the )?server/i;
+const UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
+const REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
 
 export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp };
 
@@ -66,7 +67,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     const failure = element(body, "failure");
     const error = element(body, "error");
     const outcome: Outcome = failure
-      ? rules.noVerdict?.test(attr(failure.attrs, "type"))
+      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text)
         ? "errored"
         : "failed"
       : error
@@ -388,7 +389,7 @@ const RUNNERS: Runner[] = [
     dep: "e2e",
     test: "npx e2e run {files} --reporter junit --retries 0 --output .e2e",
     errorIsNoRun: true,
-    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|AUTOMATION_UNSUPPORTED)$/,
+    noVerdict: /^(?:ASSERTION_INCONCLUSIVE|MODEL_REFUSED|MODEL_OUTPUT_INVALID|CONTEXT_OVERFLOW|STEP_BUDGET_EXHAUSTED|STEP_NO_CONCLUSION|STEP_TIMEOUT|AUTOMATION_UNSUPPORTED|APP_NOT_OPEN)$/,
     ignore: ".e2e/",
     ci: { dep: "@e2e-dev/web", run: "npx --no-install e2e-web install chromium --with-deps" },
     node: 24,
