@@ -739,7 +739,7 @@ async function proveWith(keys: string[], values: { base?: string; env?: string; 
   const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
-  const ok = automated.length > 0 && automated.every(isOk);
+  const ok = verdicts.length > 0 && verdicts.every(isOk);
 
   const { token } = await settings();
   const commit = prHeadSha() ?? proof.head;
