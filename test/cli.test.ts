@@ -667,6 +667,32 @@ test("story prints no agreement line for a server that sends no such fields", as
   }
 });
 
+test("init says whether agreeing from the agent's chat is on for the project, with the link to change it", async () => {
+  const workspace = { name: "Acme", slug: "acme", url: "https://app.tesna.dev/w/acme" };
+  for (const [agree, expected] of [
+    [false, /Agreeing from your agent's chat is off for Tesna[\s\S]*tesna agree is refused[\s\S]*https:\/\/app\.tesna\.dev\/w\/acme\/settings\/agents/],
+    [true, /Agreeing from your agent's chat is on for Tesna[\s\S]*https:\/\/app\.tesna\.dev\/w\/acme\/settings\/agents/],
+  ] as const) {
+    const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna", agree_in_chat: agree }], workspace } });
+    try {
+      await inRepo({}, async () => {
+        assert.match(await capture(() => run(["init"])), expected);
+        assert.equal(JSON.parse(await capture(() => run(["init", "--json"]))).agree_in_chat, agree);
+      });
+    } finally {
+      server.close();
+    }
+  }
+  const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace } });
+  try {
+    await inRepo({}, async () => {
+      assert.doesNotMatch(await capture(() => run(["init"])), /Agreeing from your agent's chat/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
 const NO_PROJECTS = { projects: [] };
 
 test("init creates the first project from --name and carries on with it", async () => {
