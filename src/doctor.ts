@@ -12,7 +12,7 @@ type Check = { level: "ok" | "warn" | "fail"; text: string; fix?: string };
 
 const CLI = "npx @tesna-dev/cli";
 
-export async function secretIsSet(root: string) {
+async function secretIsSet(root: string) {
   try {
     if (!/github\.com/.test(await git(["remote", "get-url", "origin"], root))) return undefined;
     const { stdout } = await exec("gh", ["secret", "list", "--json", "name", "-q", ".[].name"], { cwd: root, timeout: 10_000 });

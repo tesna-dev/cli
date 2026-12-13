@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { AGENTS_SECTION, EXIT, offerSecret, run, withAgentsSection } from "../src/cli.ts";
+import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
 
 for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
 
@@ -902,104 +902,5 @@ test("doctor links to the prefilled CI key dialog when the TESNA_TOKEN secret is
   } finally {
     process.env.PATH = path;
     await rm(bin, { recursive: true, force: true });
-  }
-});
-
-async function withFakeGh(script: string, fn: (log: string) => Promise<void>) {
-  const bin = await mkdtemp(join(tmpdir(), "tesna-cli-gh-"));
-  const log = join(bin, "calls");
-  await writeFile(join(bin, "gh"), `#!/bin/sh\necho "$@" >> "${log}"\n${script}\n`, { mode: 0o755 });
-  const path = process.env.PATH;
-  process.env.PATH = `${bin}:${path}`;
-  try {
-    await fn(log);
-  } finally {
-    process.env.PATH = path;
-    await rm(bin, { recursive: true, force: true });
-  }
-}
-
-const calls = async (log: string) => ((await readText(log)) ?? "").split("\n").filter(Boolean);
-const readText = (path: string) => readFile(path, "utf8").catch(() => null);
-
-async function githubRepo(fn: (dir: string) => Promise<void>) {
-  await inRepo({}, async (dir) => {
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-    execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: dir });
-    await fn(dir);
-  });
-}
-
-const FAKE_GH = 'case "$2" in list) echo OTHER_SECRET;; esac';
-
-test("init --ci offers to set the secret through gh, and gh itself asks for the key", async () => {
-  await withFakeGh(FAKE_GH, async (log) => {
-    await githubRepo(async (dir) => {
-      const asked: string[] = [];
-      const answer = async (q: string) => (asked.push(q), "y");
-      const out = await capture(() => offerSecret({ added: true }, { json: false, dryRun: false, root: dir }, { tty: true, ask: answer }));
-      assert.equal(asked.length, 1);
-      assert.match(asked[0], /TESNA_TOKEN/);
-      assert.deepEqual(await calls(log), ["secret list --json name -q .[].name", "secret set TESNA_TOKEN"]);
-      assert.match(out, /Saved the TESNA_TOKEN secret\./);
-    });
-  });
-});
-
-test("init --ci leaves the secret alone when the answer is no, and tells how when gh fails", async () => {
-  await withFakeGh(FAKE_GH, async (log) => {
-    await githubRepo(async (dir) => {
-      await offerSecret({ added: true }, { json: false, dryRun: false, root: dir }, { tty: true, ask: async () => "" });
-      assert.deepEqual(await calls(log), ["secret list --json name -q .[].name"]);
-    });
-  });
-  await withFakeGh('case "$2" in list) echo OTHER_SECRET;; set) exit 1;; esac', async () => {
-    await githubRepo(async (dir) => {
-      const out = await capture(() => offerSecret({ added: true }, { json: false, dryRun: false, root: dir }, { tty: true, ask: async () => "yes" }));
-      assert.match(out, /gh couldn't set it\. Run it yourself: {2}gh secret set TESNA_TOKEN/);
-    });
-  });
-});
-
-test("init --ci does not ask without a terminal, with --json or --dry-run, when the workflow was already there, or when the secret is set", async () => {
-  const never = async () => {
-    throw new Error("asked");
-  };
-  await withFakeGh(FAKE_GH, async (log) => {
-    await githubRepo(async (dir) => {
-      const root = dir;
-      await offerSecret({ added: true }, { json: false, dryRun: false, root }, { tty: false, ask: never });
-      await offerSecret({ added: true }, { json: true, dryRun: false, root }, { tty: true, ask: never });
-      await offerSecret({ added: true }, { json: false, dryRun: true, root }, { tty: true, ask: never });
-      await offerSecret({ added: false }, { json: false, dryRun: false, root }, { tty: true, ask: never });
-      await offerSecret(undefined, { json: false, dryRun: false, root }, { tty: true, ask: never });
-      await offerSecret({ added: true }, { json: false, dryRun: false, root: null }, { tty: true, ask: never });
-      assert.deepEqual(await calls(log), []);
-    });
-  });
-  await withFakeGh("echo TESNA_TOKEN", async () => {
-    await githubRepo(async (dir) => {
-      await offerSecret({ added: true }, { json: false, dryRun: false, root: dir }, { tty: true, ask: never });
-    });
-  });
-  await withFakeGh("exit 1", async () => {
-    await githubRepo(async (dir) => {
-      await offerSecret({ added: true }, { json: false, dryRun: false, root: dir }, { tty: true, ask: never });
-    });
-  });
-});
-
-test("init --ci without a terminal prints the same instructions and never runs gh secret set", async () => {
-  const server = await fakeTesna();
-  try {
-    await withFakeGh(FAKE_GH, async (log) => {
-      await githubRepo(async () => {
-        const out = await capture(() => run(["init", "--ci"]));
-        assert.match(out, /Store it as a repository secret: {2}gh secret set TESNA_TOKEN/);
-        assert.ok(!(await calls(log)).includes("secret set TESNA_TOKEN"));
-      });
-    });
-  } finally {
-    server.close();
   }
 });

@@ -5,7 +5,7 @@ Stories and their approved test cases, from your terminal and your coding agent.
 [Tesna](https://tesna.dev) keeps each story with test cases agreed before any code. This CLI lets you, your
 coding agent (Claude Code, Codex, Cursor or any agent with a shell) and your CI work with them.
 
-See a proof in about 20 seconds. No account, no sign-in, no network:
+See a proof in a few seconds. No account, no sign-in, no network:
 
 ```sh
 npx @tesna-dev/cli demo

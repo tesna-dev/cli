@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { appendFile, chmod, mkdir as mkdir2, readFile as readFile2, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { appendFile, chmod, mkdir as mkdir3, mkdtemp as mkdtemp3, readFile as readFile2, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
+import { devNull, homedir, hostname, tmpdir as tmpdir3 } from "node:os";
 import { basename, dirname as dirname4, join as join6, relative as relative2, resolve, sep } from "node:path";
-import { existsSync as existsSync4 } from "node:fs";
+import { existsSync as existsSync4, rmSync } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -699,8 +699,7 @@ function workflow(root, sub, test) {
 }
 
 // src/demo.ts
-import { mkdtemp as mkdtemp3, writeFile as writeFile2 } from "node:fs/promises";
-import { tmpdir as tmpdir3 } from "node:os";
+import { mkdir as mkdir2, writeFile as writeFile2 } from "node:fs/promises";
 import { join as join4 } from "node:path";
 var DEMO_STORY = "DEMO-1";
 var DEMO_VERDICTS = "proven,guard,proves_nothing";
@@ -733,20 +732,20 @@ var CASES = [
   { story: DEMO_STORY, story_title: "Discount codes", title: "A price with no code stays the same", test_key: "demo-1.no-code", guard: true },
   { story: DEMO_STORY, story_title: "Discount codes", title: "A price is never negative", test_key: "demo-1.never-negative" }
 ];
-async function createDemo() {
-  const dir = await mkdtemp3(join4(tmpdir3(), "tesna-demo-"));
+async function createDemo(dir) {
+  await mkdir2(dir, { recursive: true });
   const commit = async (message) => {
     await git(["add", "-A"], dir);
     await git(["-c", "user.name=Tesna", "-c", "user.email=demo@tesna.dev", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", message], dir);
   };
-  await git(["init", "-q", "-b", "main"], dir);
+  await git(["init", "-q"], dir);
   await writeFile2(join4(dir, "price.mjs"), BEFORE);
   await commit("Add price");
   const base = await git(["rev-parse", "HEAD"], dir);
   await writeFile2(join4(dir, "price.mjs"), AFTER);
   await writeFile2(join4(dir, "price.test.mjs"), TESTS);
   await commit("SAVE10 takes 10% off");
-  return { dir, base, test: detectRunner({ scripts: { test: "node --test" } }).test, cases: CASES };
+  return { base, test: detectRunner({ scripts: { test: "node --test" } }).test, cases: CASES };
 }
 
 // src/doctor.ts
@@ -1199,7 +1198,7 @@ async function readConfig() {
   }
 }
 async function saveConfig(config) {
-  await mkdir2(dirname4(configPath()), { recursive: true });
+  await mkdir3(dirname4(configPath()), { recursive: true });
   await writeFile3(configPath(), `${JSON.stringify(config, null, 2)}
 `, { mode: 384 });
   await chmod(configPath(), 384);
@@ -1470,7 +1469,7 @@ test: ${runner.test}
   }
   if (!opts.dryRun) {
     for (const w of writes) {
-      await mkdir2(dirname4(resolve(w.path)), { recursive: true });
+      await mkdir3(dirname4(resolve(w.path)), { recursive: true });
       await writeFile3(w.path, w.text);
     }
     if (process.env.TESNA_URL)
@@ -1529,17 +1528,6 @@ async function ignoreLine(folder2) {
 `) ? `
 ` : ""}${folder2}
 ` };
-}
-async function offerSecret(ci, { json, dryRun, root }, io = { tty: Boolean(process.stdin.isTTY && process.stdout.isTTY), ask }) {
-  if (!ci?.added || !root || json || dryRun || !io.tty || await secretIsSet(root) !== false)
-    return;
-  if (!/^y(es)?$/i.test(await io.ask(`
-Set TESNA_TOKEN now? gh will ask you for the key. [y/N] `).catch(() => "")))
-    return;
-  const code = await new Promise((done) => {
-    spawn2("gh", ["secret", "set", "TESNA_TOKEN"], { cwd: root, stdio: "inherit" }).on("error", () => done(1)).on("close", (c) => done(c ?? 1));
-  });
-  console.log(code === 0 ? "Saved the TESNA_TOKEN secret." : "gh couldn't set it. Run it yourself:  gh secret set TESNA_TOKEN");
 }
 function printInit(res) {
   const names = res.would ?? res.wrote;
@@ -1718,7 +1706,6 @@ async function run(argv) {
       const dryRun = Boolean(values["dry-run"]);
       const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun, name: values.name });
       out(res, () => printInit(res));
-      await offerSecret(res.ci, { json, dryRun, root: gitRoot() });
       return EXIT.ok;
     }
     case "doctor":
@@ -1835,36 +1822,66 @@ async function prove(keys, values, json) {
     live.stop();
   }
 }
+var DEMO_NEEDS = "The demo needs git and Node 20.9 or newer.";
 async function demo(json, keep) {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 20 || major === 20 && minor < 9)
+    throw new CliError(`${DEMO_NEEDS} This is Node ${process.versions.node}.`, EXIT.failed);
   const live = progress(process.stderr);
-  const repo = await createDemo();
   const cwd = process.cwd();
+  const env = { ...process.env };
+  const root = await mkdtemp3(join6(tmpdir3(), "tesna-demo-"));
+  const dir = join6(root, "repo");
+  const interrupted = () => {
+    rmSync(root, { recursive: true, force: true });
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupted);
   let kept = false;
   try {
-    process.chdir(repo.dir);
+    for (const name of Object.keys(process.env))
+      if (name.startsWith("GIT_"))
+        delete process.env[name];
+    Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: devNull });
+    const repo = await createDemo(dir);
+    process.chdir(dir);
     const plan = { project: "DEMO", sub: "", config: { test: repo.test }, local: true, cases: async () => ({ stories: [DEMO_STORY], cases: repo.cases }) };
     const { verdicts } = await proveRun(plan, { base: repo.base }, json, live);
     const good = verdicts.map((v) => v.verdict).join() === DEMO_VERDICTS;
     if (good && !json) {
       console.log(`
-proven: failed before the change, passes after it.
-` + `guard: must keep passing. Not expected to fail first.
-` + `proves nothing: passes without the change too. On purpose, so this demo exits 0.
+That was a sample change, a SAVE10 discount code, proved on your machine.
+` + `proven: failed before the change, passes after it. guard: must keep passing.
+` + `proves nothing: passes without the change too. That row is on purpose, and the demo exits 0.
 ` + "Try it on your own project: npx @tesna-dev/cli init");
     }
     if (keep) {
       (json ? console.error : console.log)(`
-Kept the demo repository: ${repo.dir}`);
+Kept the demo repository: ${dir}`);
       kept = true;
     }
-    if (!good)
-      throw new CliError("The demo didn't give the three verdicts it should. It needs git and Node 20 or newer.", EXIT.failed);
-    return EXIT.ok;
+    if (good)
+      return EXIT.ok;
+    if (!json)
+      throw new CliError(`The demo didn't give the three verdicts it should. ${DEMO_NEEDS}`, EXIT.failed);
+    console.error(`tesna: The demo didn't give the three verdicts it should. ${DEMO_NEEDS}`);
+    return EXIT.failed;
+  } catch (e) {
+    if (e instanceof CliError)
+      throw e;
+    throw new CliError(`The demo couldn't run: ${String(e instanceof Error ? e.message : e).split(`
+`)[0]}
+${DEMO_NEEDS}`, EXIT.failed);
   } finally {
+    process.off("SIGINT", interrupted);
     live.stop();
     process.chdir(cwd);
+    for (const name of Object.keys(process.env))
+      if (!(name in env))
+        delete process.env[name];
+    Object.assign(process.env, env);
     if (!kept)
-      await rm3(repo.dir, { recursive: true, force: true });
+      await rm3(root, { recursive: true, force: true });
   }
 }
 async function proveWith(keys, values, json, live) {

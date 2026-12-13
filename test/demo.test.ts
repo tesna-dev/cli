@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { EXIT, run } from "../src/cli.ts";
 
@@ -62,10 +62,10 @@ test("demo proves a change with no account, no repository and no network, then c
       assert.match(out, /✓ guard: still passes +A price with no code stays the same +passed → passed/);
       assert.match(out, /✗ proves nothing +A price is never negative +passed → passed/);
       assert.match(out, /1 of 2 agreed tests proven/);
-      assert.match(out, /this demo exits 0\./);
+      assert.match(out, /the demo exits 0\./);
       assert.match(out, /npx @tesna-dev\/cli init/);
       const tail = out.trimEnd().split("\n").slice(-4);
-      assert.deepEqual(tail.map((line) => line.split(":")[0]), ["proven", "guard", "proves nothing", "Try it on your own project"]);
+      assert.deepEqual(tail.map((line) => line.split(/[:,]/)[0]), ["That was a sample change", "proven", "proves nothing", "Try it on your own project"]);
       assert.equal(process.cwd(), await realpath(dir));
     });
     assert.deepEqual(calls, []);
@@ -98,9 +98,71 @@ test("demo --keep leaves two commits and the tests, and says where", async () =>
       assert.deepEqual(execFileSync("git", ["log", "--format=%s"], { cwd: dir, encoding: "utf8" }).trim().split("\n"), ["SAVE10 takes 10% off", "Add price"]);
       assert.match(await readFile(join(dir, "price.mjs"), "utf8"), /SAVE10/);
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dirname(dir), { recursive: true, force: true });
     }
   });
+});
+
+test("demo leaves another repository alone when GIT_DIR points at it", async () => {
+  const other = await mkdtemp(join(tmpdir(), "tesna-t-other-"));
+  const sh = (...args: string[]) => execFileSync("git", args, { cwd: other, encoding: "utf8" }).trim();
+  sh("init", "-q");
+  await writeFile(join(other, "a.txt"), "mine\n");
+  sh("add", "-A");
+  sh("-c", "user.name=T", "-c", "user.email=t@test.dev", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "Mine");
+  const head = sh("rev-parse", "HEAD");
+  process.env.GIT_DIR = join(other, ".git");
+  try {
+    await outsideAnyRepo(async () => {
+      const { code } = await capture(() => run(["demo"]));
+      assert.equal(code, EXIT.ok);
+    });
+    assert.equal(process.env.GIT_DIR, join(other, ".git"));
+    delete process.env.GIT_DIR;
+    assert.equal(sh("rev-parse", "HEAD"), head);
+    assert.equal(sh("status", "--porcelain"), "");
+  } finally {
+    delete process.env.GIT_DIR;
+    await rm(other, { recursive: true, force: true });
+  }
+});
+
+test("demo runs with global git hooks that fail", async () => {
+  const home = await mkdtemp(join(tmpdir(), "tesna-t-home-"));
+  const hooks = join(home, "hooks");
+  await mkdir(hooks);
+  for (const name of ["prepare-commit-msg", "post-checkout", "pre-commit"]) await writeFile(join(hooks, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await writeFile(join(home, ".gitconfig"), `[core]\n\thooksPath = ${hooks}\n`);
+  const saved = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  process.env.HOME = home;
+  process.env.XDG_CONFIG_HOME = join(home, ".config");
+  const before = leftovers();
+  try {
+    await outsideAnyRepo(async () => {
+      const { code } = await capture(() => run(["demo"]));
+      assert.equal(code, EXIT.ok);
+    });
+    assert.deepEqual(leftovers(), before);
+  } finally {
+    Object.assign(process.env, saved);
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("demo without git says what it needs and leaves nothing behind", async () => {
+  const empty = await mkdtemp(join(tmpdir(), "tesna-t-nogit-"));
+  const path = process.env.PATH;
+  process.env.PATH = empty;
+  const before = leftovers();
+  try {
+    await outsideAnyRepo(async () => {
+      await assert.rejects(capture(() => run(["demo"])), (e: { code: number; message: string }) => e.code === EXIT.failed && /couldn't run/.test(e.message) && /needs git and Node 20\.9/.test(e.message));
+    });
+    assert.deepEqual(leftovers(), before);
+  } finally {
+    process.env.PATH = path;
+    await rm(empty, { recursive: true, force: true });
+  }
 });
 
 test("demo writes nothing for CI: no step summary, no outputs", async () => {
@@ -137,6 +199,10 @@ test("demo fails with a clear message, and cleans up, when the tests can't run h
   try {
     await outsideAnyRepo(async () => {
       await assert.rejects(capture(() => run(["demo"])), (e: { code: number; message: string }) => e.code === EXIT.failed && /three verdicts/.test(e.message));
+      const { code, out, err } = await capture(() => run(["demo", "--json"]));
+      assert.equal(code, EXIT.failed);
+      assert.equal(typeof JSON.parse(out).ok, "boolean");
+      assert.match(err, /three verdicts/);
     });
     assert.deepEqual(leftovers(), before);
   } finally {

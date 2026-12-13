@@ -1,5 +1,4 @@
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Case, detectRunner, git } from "./prove.ts";
 
@@ -40,18 +39,18 @@ const CASES: Case[] = [
   { story: DEMO_STORY, story_title: "Discount codes", title: "A price is never negative", test_key: "demo-1.never-negative" },
 ];
 
-export async function createDemo() {
-  const dir = await mkdtemp(join(tmpdir(), "tesna-demo-"));
+export async function createDemo(dir: string) {
+  await mkdir(dir, { recursive: true });
   const commit = async (message: string) => {
     await git(["add", "-A"], dir);
     await git(["-c", "user.name=Tesna", "-c", "user.email=demo@tesna.dev", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", message], dir);
   };
-  await git(["init", "-q", "-b", "main"], dir);
+  await git(["init", "-q"], dir);
   await writeFile(join(dir, "price.mjs"), BEFORE);
   await commit("Add price");
   const base = await git(["rev-parse", "HEAD"], dir);
   await writeFile(join(dir, "price.mjs"), AFTER);
   await writeFile(join(dir, "price.test.mjs"), TESTS);
   await commit("SAVE10 takes 10% off");
-  return { dir, base, test: detectRunner({ scripts: { test: "node --test" } })!.test, cases: CASES };
+  return { base, test: detectRunner({ scripts: { test: "node --test" } })!.test, cases: CASES };
 }

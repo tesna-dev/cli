@@ -1,7 +1,7 @@
-import { appendFile, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { devNull, homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
@@ -9,7 +9,7 @@ import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
 import { tesnaWorkflow, WORKFLOW, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
-import { doctor, secretIsSet } from "./doctor.ts";
+import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
@@ -432,21 +432,6 @@ async function ignoreLine(folder: string) {
   return { path, text: `${text}${text && !text.endsWith("\n") ? "\n" : ""}${folder}\n` };
 }
 
-export async function offerSecret(
-  ci: { added: boolean } | undefined,
-  { json, dryRun, root }: { json: boolean; dryRun: boolean; root: string | null },
-  io = { tty: Boolean(process.stdin.isTTY && process.stdout.isTTY), ask },
-) {
-  if (!ci?.added || !root || json || dryRun || !io.tty || (await secretIsSet(root)) !== false) return;
-  if (!/^y(es)?$/i.test(await io.ask("\nSet TESNA_TOKEN now? gh will ask you for the key. [y/N] ").catch(() => ""))) return;
-  const code = await new Promise<number>((done) => {
-    spawn("gh", ["secret", "set", "TESNA_TOKEN"], { cwd: root, stdio: "inherit" })
-      .on("error", () => done(1))
-      .on("close", (c) => done(c ?? 1));
-  });
-  console.log(code === 0 ? "Saved the TESNA_TOKEN secret." : "gh couldn't set it. Run it yourself:  gh secret set TESNA_TOKEN");
-}
-
 function printInit(res: Awaited<ReturnType<typeof init>>) {
   const names = res.would ?? res.wrote;
   const verb = res.would ? "Would write" : "Wrote";
@@ -618,7 +603,6 @@ export async function run(argv: string[]): Promise<number> {
       const dryRun = Boolean(values["dry-run"]);
       const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun, name: values.name });
       out(res, () => printInit(res));
-      await offerSecret(res.ci, { json, dryRun, root: gitRoot() });
       return EXIT.ok;
     }
     case "doctor":
@@ -728,34 +712,56 @@ type ProvePlan = {
   local?: boolean;
 };
 
+const DEMO_NEEDS = "The demo needs git and Node 20.9 or newer.";
+
 async function demo(json: boolean, keep: boolean) {
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 20 || (major === 20 && minor < 9)) throw new CliError(`${DEMO_NEEDS} This is Node ${process.versions.node}.`, EXIT.failed);
   const live = progress(process.stderr);
-  const repo = await createDemo();
   const cwd = process.cwd();
+  const env = { ...process.env };
+  const root = await mkdtemp(join(tmpdir(), "tesna-demo-"));
+  const dir = join(root, "repo");
+  const interrupted = () => {
+    rmSync(root, { recursive: true, force: true });
+    process.exit(130);
+  };
+  process.once("SIGINT", interrupted);
   let kept = false;
   try {
-    process.chdir(repo.dir);
+    for (const name of Object.keys(process.env)) if (name.startsWith("GIT_")) delete process.env[name];
+    Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: devNull });
+    const repo = await createDemo(dir);
+    process.chdir(dir);
     const plan: ProvePlan = { project: "DEMO", sub: "", config: { test: repo.test }, local: true, cases: async () => ({ stories: [DEMO_STORY], cases: repo.cases }) };
     const { verdicts } = await proveRun(plan, { base: repo.base }, json, live);
     const good = verdicts.map((v) => v.verdict).join() === DEMO_VERDICTS;
     if (good && !json) {
       console.log(
-        "\nproven: failed before the change, passes after it.\n" +
-          "guard: must keep passing. Not expected to fail first.\n" +
-          "proves nothing: passes without the change too. On purpose, so this demo exits 0.\n" +
+        "\nThat was a sample change, a SAVE10 discount code, proved on your machine.\n" +
+          "proven: failed before the change, passes after it. guard: must keep passing.\n" +
+          "proves nothing: passes without the change too. That row is on purpose, and the demo exits 0.\n" +
           "Try it on your own project: npx @tesna-dev/cli init",
       );
     }
     if (keep) {
-      (json ? console.error : console.log)(`\nKept the demo repository: ${repo.dir}`);
+      (json ? console.error : console.log)(`\nKept the demo repository: ${dir}`);
       kept = true;
     }
-    if (!good) throw new CliError("The demo didn't give the three verdicts it should. It needs git and Node 20 or newer.", EXIT.failed);
-    return EXIT.ok;
+    if (good) return EXIT.ok;
+    if (!json) throw new CliError(`The demo didn't give the three verdicts it should. ${DEMO_NEEDS}`, EXIT.failed);
+    console.error(`tesna: The demo didn't give the three verdicts it should. ${DEMO_NEEDS}`);
+    return EXIT.failed;
+  } catch (e) {
+    if (e instanceof CliError) throw e;
+    throw new CliError(`The demo couldn't run: ${String(e instanceof Error ? e.message : e).split("\n")[0]}\n${DEMO_NEEDS}`, EXIT.failed);
   } finally {
+    process.off("SIGINT", interrupted);
     live.stop();
     process.chdir(cwd);
-    if (!kept) await rm(repo.dir, { recursive: true, force: true });
+    for (const name of Object.keys(process.env)) if (!(name in env)) delete process.env[name];
+    Object.assign(process.env, env);
+    if (!kept) await rm(root, { recursive: true, force: true });
   }
 }
 
