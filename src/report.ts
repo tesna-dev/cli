@@ -1,4 +1,4 @@
-import { type Kind, type Result, tally, type Verdict } from "./prove.ts";
+import { assumedNote, type Kind, type Result, tally, type Verdict } from "./prove.ts";
 
 type Out = { isTTY?: boolean; write(text: string): unknown };
 
@@ -60,7 +60,8 @@ const clip = (s: string, width: number) => (s.length > width ? `${s.slice(0, Mat
 export function renderReport(r: Result, { color, width }: { color: boolean; width: number }) {
   const paint = (s: string, code: number) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const t = tally(r.verdicts);
-  const wordW = Math.max(...r.verdicts.map((v) => WORDS[v.verdict].length));
+  const word = (v: Verdict) => `${WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
+  const wordW = Math.max(...r.verdicts.map((v) => word(v).length));
   const outcome = (v: Verdict) => (v.before && v.after ? `${v.before} → ${v.after}` : "");
   const outW = Math.max(...r.verdicts.map((v) => outcome(v).length));
   const titleW = Math.min(Math.max(12, width - 6 - wordW - (outW ? outW + 2 : 0)), Math.max(...r.verdicts.map((v) => v.title.length)));
@@ -71,7 +72,7 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
     lines.push("", paint(clip(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
     for (const v of rows) {
       const [glyph, code] = STYLE[v.verdict];
-      lines.push(`  ${paint(`${glyph} ${WORDS[v.verdict].padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}` : ""}`.trimEnd());
+      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}` : ""}`.trimEnd());
       for (const line of (v.message ?? "").split("\n").filter(Boolean)) lines.push(paint(`      ${clip(line, width - 6)}`, 2));
     }
   }
@@ -79,7 +80,9 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
     lines.push("", paint("Changed tests worth a look", 1));
     for (const f of r.flags) lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
   }
-  lines.push("", `${t.proven} of ${t.total} agreed tests proven: failed before your change, pass with it.${t.guard && `\n${t.guard}.`}`);
+  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven: failed before your change, pass with it.` : "No agreed tests to prove yet.");
+  if (t.assumed) lines.push(assumedNote(t));
+  if (t.guard) lines.push(`${t.guard}.`);
   if (t.problems.length) lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
   return lines.join("\n");
 }

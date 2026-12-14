@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { tesnaWorkflow } from "./ci.ts";
-import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, readText, STORE_SECRET, type Workspace } from "./cli.ts";
+import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, OLD_STOP_HOOK, readText, STORE_SECRET, type Workspace } from "./cli.ts";
 import { baseRef, e2eReport, frameworkOf, git } from "./prove.ts";
 
 const exec = promisify(execFile);
@@ -101,7 +101,12 @@ async function checks(): Promise<Check[]> {
   if (/^## Tesna\s*$/m.test(agents)) add("ok", "AGENTS.md tells your agent about Tesna");
   else add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI} init`);
   const settings = root && existsSync(join(root, ".claude", "settings.json")) ? ((await readText(join(root, ".claude", "settings.json"))) ?? "") : "";
-  if (settings.includes("check --hook")) add("ok", "Claude Code Stop hook is installed");
+  let commands: unknown[] = [];
+  try {
+    commands = JSON.parse(settings).hooks.Stop.flatMap((group: { hooks: { command: unknown }[] }) => group.hooks.map((h) => h.command));
+  } catch {}
+  if (commands.includes(OLD_STOP_HOOK)) add("warn", "The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached", `${CLI} init --hooks replaces it and changes nothing else in the file`);
+  else if (settings.includes("check --hook")) add("ok", "Claude Code Stop hook is installed");
 
   return out;
 }

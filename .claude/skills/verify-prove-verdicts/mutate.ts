@@ -30,6 +30,21 @@ const MUTATIONS = [
   { breaks: "the upload sends the head outcome as the proof", file: "src/cli.ts", from: "proof: v.verdict,", to: "proof: v.after," },
   { breaks: "prove exits 0 when any test case is OK", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.some(isOk)" },
   { breaks: "prove leaves test cases without a test out of the exit code", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "automated.length > 0 && automated.every(isOk)" },
+  { breaks: "assumed test cases count as agreed", file: "src/prove.ts", from: "const agreed = verdicts.filter((v) => !v.assumed);", to: "const agreed = verdicts;" },
+  { breaks: "the agreed total includes assumed test cases", file: "src/prove.ts", from: 'total: agreed.length - n("guard"),', to: 'total: verdicts.length - n("guard"),' },
+  { breaks: "no summary counts the assumed test cases", file: "src/prove.ts", from: "assumed: assumed.length,", to: "assumed: 0," },
+  { breaks: "the agree command leaves out the story", file: "src/prove.ts", from: "stories.map((s) => `tesna agree ${s}`)", to: "stories.map(() => `tesna agree`)" },
+  { breaks: "the comment says 0 of 0 when every test case is assumed", file: "src/prove.ts", from: "const headline = t.total || !t.assumed ?", to: "const headline = true ?" },
+  { breaks: "the comment table does not mark assumed rows", file: "src/prove.ts", from: '${v.assumed ? " (assumed, not agreed yet)" : ""}', to: "" },
+  { breaks: "an assumed test case is judged as not automated", file: "src/prove.ts", from: 'if (!c.test_key) return { ...c, verdict: "not_automated" };', to: 'if (!c.test_key || c.assumed) return { ...c, verdict: "not_automated" };' },
+  { breaks: "the terminal says 0 of 0 when every test case is assumed", file: "src/report.ts", from: 't.total || !t.assumed ? `', to: 'true ? `' },
+  { breaks: "the terminal does not say how many are assumed", file: "src/report.ts", from: "if (t.assumed) lines.push(assumedNote(t));", to: "" },
+  { breaks: "the terminal does not mark assumed rows", file: "src/report.ts", from: '${v.assumed ? " (assumed)" : ""}', to: "" },
+  { breaks: "the commit status does not say how many are assumed", file: "src/github.ts", from: "t.assumed && `${t.assumed} assumed, not agreed yet`", to: "false" },
+  { breaks: "the commit status says 0 of 0 when every test case is assumed", file: "src/github.ts", from: "const head = t.total || !t.assumed ?", to: "const head = true ?" },
+  { breaks: "assumed never reaches the verdict", file: "src/cli.ts", from: "guard: t.guard, assumed: t.assumed", to: "guard: t.guard" },
+  { breaks: "the upload leaves out assumed test cases", file: "src/cli.ts", from: 'const reportable = automated.filter((v) => v.after && v.after !== "missing");', to: 'const reportable = automated.filter((v) => v.after && v.after !== "missing" && !v.assumed);' },
+  { breaks: "prove exits 0 when only an assumed test case fails", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.length > 0 && verdicts.filter((v) => !v.assumed).every(isOk)" },
 ];
 
 function counterexamples() {

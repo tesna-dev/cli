@@ -87,7 +87,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
   return results;
 }
 
-export type Case = { story: string; story_title?: string; title: string; test_key: string | null; guard?: boolean };
+export type Case = { story: string; story_title?: string; title: string; test_key: string | null; guard?: boolean; assumed?: boolean };
 export type Kind = "proven" | "guard" | "proves_nothing" | "no_baseline" | "fails" | "not_run" | "not_automated";
 export type Verdict = Case & {
   verdict: Kind;
@@ -346,29 +346,39 @@ const COUNT: Record<Exclude<Kind, "proven">, [string, string]> = {
 const PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_automated"] as const;
 
 export function tally(verdicts: Verdict[]) {
-  const n = (k: Kind) => verdicts.filter((v) => v.verdict === k).length;
+  const agreed = verdicts.filter((v) => !v.assumed);
+  const n = (k: Kind) => agreed.filter((v) => v.verdict === k).length;
   const text = (k: Exclude<Kind, "proven">) => `${n(k)} ${COUNT[k][n(k) === 1 ? 0 : 1]}`;
+  const assumed = verdicts.filter((v) => v.assumed);
+  const stories = [...new Set(assumed.map((v) => v.story))];
   return {
     proven: n("proven"),
-    total: verdicts.length - n("guard"),
+    total: agreed.length - n("guard"),
     guard: n("guard") ? text("guard") : "",
     problems: PROBLEMS.filter(n).map((kind) => ({ kind, count: n(kind), text: text(kind) })),
+    assumed: assumed.length,
+    agree: stories.map((s) => `tesna agree ${s}`).join(" or "),
   };
 }
+
+export const assumedNote = (t: ReturnType<typeof tally>, quote = "") =>
+  `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${quote}${t.agree}${quote}`;
 
 export function summaryMarkdown(r: Result) {
   const t = tally(r.verdicts);
   const icon = (v: Verdict) => (isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
   const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const headline = t.total || !t.assumed ? `${t.proven} of ${t.total} ${t.assumed ? "agreed " : ""}test cases proven` : "No agreed test cases yet";
   return [
-    `### Tesna prove · ${t.proven} of ${t.total} test cases proven${t.guard && ` · ${t.guard}`}`,
+    `### Tesna prove · ${headline}${t.assumed ? ` · ${t.assumed} assumed, not agreed yet` : ""}${t.guard && ` · ${t.guard}`}`,
     "",
     `Stories ${r.stories.join(", ")} on commit \`${r.commit.slice(0, 7)}\`. Each test must fail without the change and pass with it.`,
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
+    ...(t.assumed ? [assumedNote(t, "`"), ""] : []),
     ...(r.flags?.length ? ["#### Changed tests worth a look", "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : []),
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     "",
