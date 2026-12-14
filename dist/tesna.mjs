@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 var package_default = {
   name: "@tesna-dev/cli",
   version: "0.8.0",
-  description: "Stories and their approved test cases, from your terminal and your coding agent",
+  description: "Agree on the tests first, then prove each one fails before the change and passes after it",
   license: "MIT",
   type: "module",
   bin: {
@@ -1102,7 +1102,7 @@ var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
 var DEFAULT_URL = "https://app.tesna.dev";
 var DEMO = "npx @tesna-dev/cli demo";
 var configPath = () => join6(process.env.XDG_CONFIG_HOME || join6(homedir(), ".config"), "tesna", "config.json");
-var HELP = `tesna: stories and their approved test cases, from your terminal and your agent
+var HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
 
@@ -1115,7 +1115,7 @@ Commands:
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
                        to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that blocks "done" until the agreed tests pass. With --ci,
+                       .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request. With
                        --dry-run, list what it would write and write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
@@ -1541,7 +1541,7 @@ function printInit(res) {
   console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     console.log(res.hooks.added ? `
-${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.` : `
+${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: before Claude Code stops, it is sent back once if an agreed test case has no passing test. The pull request check is the gate.` : `
 ${res.hooks.file} already has the Tesna Stop hook.`);
   }
   if (res.ci) {

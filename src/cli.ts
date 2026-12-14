@@ -21,7 +21,7 @@ const DEFAULT_URL = "https://app.tesna.dev";
 const DEMO = "npx @tesna-dev/cli demo";
 const configPath = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tesna", "config.json");
 
-const HELP = `tesna: stories and their approved test cases, from your terminal and your agent
+const HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
 
@@ -34,7 +34,7 @@ Commands:
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
                        to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that blocks "done" until the agreed tests pass. With --ci,
+                       .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request. With
                        --dry-run, list what it would write and write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
@@ -444,7 +444,7 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
   if (res.hooks) {
     console.log(
       res.hooks.added
-        ? `\n${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: Claude Code keeps working until every agreed test case has a passing test.`
+        ? `\n${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: before Claude Code stops, it is sent back once if an agreed test case has no passing test. The pull request check is the gate.`
         : `\n${res.hooks.file} already has the Tesna Stop hook.`,
     );
   }
