@@ -1,6 +1,6 @@
 ---
 name: verify-prove-verdicts
-description: Exhaustively check that `tesna prove` calls a test case proven only when its test really failed a check without the change and passed with it, and that the upload and exit code never read as a pass otherwise. Use after any change to src/prove.ts (parseJUnit, rulesFor, RUNNERS, find, judge, withFailures, isOk) or to proveWith in src/cli.ts, when adding a test runner or a JUnit shape, or when a review questions a verdict.
+description: Exhaustively check that `tesna prove` calls a test case proven only when its test really failed a check without the change and passed with it, and that the upload and exit code never read as a pass otherwise. Use after any change to src/prove.ts (parseJUnit, rulesFor, RUNNERS, find, judge, withFailures, isOk) or to proveWith or proveRun in src/cli.ts, when adding a test runner or a JUnit shape, or when a review questions a verdict.
 ---
 
 # Verify prove verdicts
@@ -40,7 +40,7 @@ Each property names the code it covers. The check derives what is right from wha
 4. **A guard that passes is OK.** Harm: a guard counted as a problem blocks a pull request that broke nothing. Covers `judge`.
 5. **No key, no proof.** A test case without a test key is never proven or OK. Covers `judge`.
 6. **isOk is exactly proven or guard.** Covers `isOk`.
-7. **The upload and the exit code.** `proveWith` uploads a `passed` status only for a proven or guard verdict, sends the verdict as `proof`, and `tesna prove` exits 0 only when every test case of the story is proven or a guard (README: "a test case with no test counts as not proven"). Harm: Tesna records a pass, or CI goes green, for a test case that proved nothing. Covers `proveWith` in `src/cli.ts`, run end to end through `run(["prove", ...])` against a local fake Tesna and a throwaway git repo.
+7. **The upload and the exit code.** `proveRun` (what `tesna prove` and `tesna demo` both run) uploads a `passed` status only for a proven or guard verdict, sends the verdict as `proof`, and `tesna prove` exits 0 only when every test case of the story is proven or a guard (README: "a test case with no test counts as not proven"). Harm: Tesna records a pass, or CI goes green, for a test case that proved nothing. Covers `proveRun` in `src/cli.ts`, run end to end through `run(["prove", ...])` against a local fake Tesna and a throwaway git repo.
 
 ## Bounds
 
@@ -72,7 +72,7 @@ When you add a runner to `RUNNERS` in `src/prove.ts`, add its command to `RUNNER
 | File | Functions | Checked by |
 | --- | --- | --- |
 | `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `REFUSED`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
-| `src/cli.ts` | `proveWith`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
+| `src/cli.ts` | `proveRun`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
 
 Last confirmed against commit `4bb784513ec23407b7ce98a13ab43ede20e01b08` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
 
@@ -83,6 +83,8 @@ At `8454263` the check found three breaks. That commit fixes them, and every pro
 - e2e's `STEP_TIMEOUT` and `APP_NOT_OPEN` were missing from the e2e `noVerdict` list. e2e's docs list both under "Blocked on" (`docs/reference/agent.mdx`: automation and test setup), meaning it reached no verdict about the product. A review asked whether a step that times out waiting for behaviour the change adds should count as a failed check. It stays "couldn't run", following e2e's own table; an exact check that times out reports `LOCATOR_NOT_FOUND` or `ACTION_FAILED`, which do count.
 - A second review found that WebKit words a refused connection differently per platform: `Could not connect to the server` on macOS (run here), `Could not connect: Connection refused` on Linux and `Couldn't connect to server` on Windows (both taken from memory of Playwright's own navigation tests, not run). The Linux and Windows texts fell through and read as a failed check. `REFUSED` now takes any `page.goto: Could not connect` or `Couldn't connect`, and `UNREACHABLE` takes `Couldn't connect to server`.
 - Known limit, kept on purpose: a `<failure>` whose text holds `ECONNREFUSED` counts as "couldn't run" even when it is an assertion, for example a test that expects a friendly message and receives the raw `connect ECONNREFUSED` text. The verdict is `no_baseline`, never a false proof. Telling the two apart needs each runner's assertion format, and the wrong guess there would be a false proof for an API test whose app was not started on the base.
-- A story with one proven test case and one test case without a test key exited 0, because `proveWith` left `not_automated` out of `ok`.
+- A story with one proven test case and one test case without a test key exited 0, because `proveWith` (now `proveRun`) left `not_automated` out of `ok`.
+
+`tesna demo` runs `proveRun` with the test cases supplied locally and `local: true`, which skips the upload, the CI summary and outputs, and the pull request status. Property 7 covers the upload path only for `tesna prove`; `test/demo.test.ts` covers the local path.
 
 Move the sync commit forward only after you have rerun the check and the mutation pass at the new commit and confirmed that `REPORTS`, `RUNNERS` and the coverage record still describe the code. Update the findings list in the same edit.

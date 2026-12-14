@@ -667,6 +667,65 @@ test("story prints no agreement line for a server that sends no such fields", as
   }
 });
 
+test("init says whether agreeing from the agent's chat is on for the project, with the link to change it", async () => {
+  const workspace = { name: "Acme", slug: "acme", url: "https://app.tesna.dev/w/acme", role: "admin" };
+  for (const [agree, expected] of [
+    [false, /Agreeing from your agent's chat is off for Tesna[\s\S]*tesna agree is refused[\s\S]*https:\/\/app\.tesna\.dev\/w\/acme\/settings\/agents/],
+    [true, /Agreeing from your agent's chat is on for Tesna[\s\S]*https:\/\/app\.tesna\.dev\/w\/acme\/settings\/agents/],
+  ] as const) {
+    const server = await fakeTesna({}, { projects: { projects: [{ key: "TES", name: "Tesna", agree_in_chat: agree }], workspace } });
+    try {
+      await inRepo({}, async () => {
+        assert.match(await capture(() => run(["init"])), expected);
+        assert.equal(JSON.parse(await capture(() => run(["init", "--json"]))).agree_in_chat, agree);
+      });
+    } finally {
+      server.close();
+    }
+  }
+  for (const projects of [
+    { projects: [{ key: "TES", name: "Tesna" }], workspace },
+    { projects: [{ key: "TES", name: "Tesna", agree_in_chat: true }], workspace: { ...workspace, role: undefined } },
+  ]) {
+    const server = await fakeTesna({}, { projects });
+    try {
+      await inRepo({}, async () => {
+        assert.doesNotMatch(await capture(() => run(["init"])), /agent's chat/);
+      });
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("init tells a member who is not an admin that only an owner or admin can agree, whatever the switch says", async () => {
+  for (const agree of [true, false]) {
+    const projects = { projects: [{ key: "TES", name: "Tesna", agree_in_chat: agree }], workspace: { name: "Acme", slug: "acme", url: "https://app.tesna.dev/w/acme", role: "member" } };
+    const server = await fakeTesna({}, { projects });
+    try {
+      await inRepo({}, async () => {
+        const out = await capture(() => run(["init"]));
+        assert.match(out, /Only a workspace owner or admin can agree test cases/);
+        assert.doesNotMatch(out, /is on for|is off for|settings\/agents/);
+      });
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("init says how a project it has just created is set", async () => {
+  const projects = { projects: [], workspace: { name: "Acme", slug: "acme", url: "https://app.tesna.dev/w/acme", role: "owner" } };
+  const server = await fakeTesna({ create_project: { id: "p1", key: "GS", name: "Gift Shop", agree_in_chat: false } }, { projects });
+  try {
+    await inRepo({}, async () => {
+      assert.match(await capture(() => run(["init", "--name", "Gift Shop"])), /Agreeing from your agent's chat is off for Gift Shop/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
 const NO_PROJECTS = { projects: [] };
 
 test("init creates the first project from --name and carries on with it", async () => {
