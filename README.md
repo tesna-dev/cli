@@ -216,8 +216,8 @@ does not prove that a test failed before your change: that is what `prove` is fo
 
 ## Use it inside your agent
 
-The point is that an agent cannot say "done" while the agreed tests do not pass. There are three ways in, from
-lightest to most automatic.
+The point is that an agent hears about agreed tests that do not pass before it says "done". There are three ways
+in, from lightest to most automatic. None of them is the gate: the pull request check (`tesna prove`) is.
 
 **The skill.** `skills/tesna/SKILL.md` teaches an agent the whole loop: draft, wait for you to publish, `todo`,
 `start`, `story --json`, write the tests with the test key in the name, `link`, `check` while it works, commit,
@@ -243,9 +243,10 @@ file or merges into it, and does nothing the second time). Commit it so your tea
 never touches that file.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
-test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which keeps Claude Code working;
-the reason names each failing or missing test case by key and says to run `check` again. It lets Claude Code stop
-when:
+test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to
+work once; the reason names each failing or missing test case by key and says to run `check` again. It blocks one
+stop, not every stop: after that, Claude Code can stop even if a test is still missing, for example when you told
+it not to write tests. It lets Claude Code stop when:
 
 - `stop_hook_active` is `true` in its input, which means Claude Code is already continuing because of a stop hook,
   so it never blocks twice in a row

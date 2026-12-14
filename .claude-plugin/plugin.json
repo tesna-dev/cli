@@ -1,7 +1,7 @@
 {
   "name": "tesna",
   "version": "0.8.0",
-  "description": "Done means the agreed tests pass: Tesna's story and test-case workflow, plus a Stop hook that keeps Claude Code working until they do",
+  "description": "Done means the agreed tests pass: Tesna's story and test-case workflow, plus a Stop hook that sends Claude Code back once when they do not",
   "author": {
     "name": "Tesna",
     "url": "https://tesna.dev"
