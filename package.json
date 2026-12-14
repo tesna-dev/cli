@@ -1,7 +1,7 @@
 {
   "name": "@tesna-dev/cli",
   "version": "0.8.0",
-  "description": "Stories and their approved test cases, from your terminal and your coding agent",
+  "description": "Agree on the tests first, then prove each one fails before the change and passes after it",
   "license": "MIT",
   "type": "module",
   "bin": {

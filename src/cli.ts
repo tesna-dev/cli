@@ -21,7 +21,7 @@ const DEFAULT_URL = "https://app.tesna.dev";
 const DEMO = "npx @tesna-dev/cli demo";
 const configPath = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tesna", "config.json");
 
-const HELP = `tesna: stories and their approved test cases, from your terminal and your agent
+const HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
 

@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 var package_default = {
   name: "@tesna-dev/cli",
   version: "0.8.0",
-  description: "Stories and their approved test cases, from your terminal and your coding agent",
+  description: "Agree on the tests first, then prove each one fails before the change and passes after it",
   license: "MIT",
   type: "module",
   bin: {
@@ -1102,7 +1102,7 @@ var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
 var DEFAULT_URL = "https://app.tesna.dev";
 var DEMO = "npx @tesna-dev/cli demo";
 var configPath = () => join6(process.env.XDG_CONFIG_HOME || join6(homedir(), ".config"), "tesna", "config.json");
-var HELP = `tesna: stories and their approved test cases, from your terminal and your agent
+var HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
 
