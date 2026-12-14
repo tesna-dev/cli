@@ -1,12 +1,14 @@
 {
   "name": "tesna",
-  "description": "Tesna for coding agents: stories with agreed test cases, and a gate that stops \"done\" until they pass",
+  "description": "Tesna for coding agents: agree a story's test cases before the agent codes, then prove each one",
   "owner": { "name": "Tesna", "url": "https://tesna.dev" },
   "plugins": [
     {
       "name": "tesna",
       "source": "./",
-      "description": "A skill for the Tesna story-to-test workflow and a Stop hook that blocks \"done\" until the agreed tests pass"
+      "description": "A short skill that agrees test cases with you before the agent writes code and proves each one after, plus a Stop hook that sends Claude Code back once when agreed tests do not pass",
+      "category": "testing",
+      "tags": ["testing", "acceptance-tests", "spec-driven", "cli"]
     }
   ]
 }

@@ -1,12 +1,18 @@
 {
   "name": "tesna",
   "version": "0.8.0",
-  "description": "Done means the agreed tests pass: Tesna's story and test-case workflow, plus a Stop hook that sends Claude Code back once when they do not",
+  "description": "Agree the test cases before the agent codes, then prove each one. Includes a Stop hook that sends Claude Code back once when agreed tests do not pass",
   "author": {
     "name": "Tesna",
     "url": "https://tesna.dev"
   },
   "homepage": "https://tesna.dev",
   "repository": "https://github.com/tesna-dev/cli",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": [
+    "testing",
+    "acceptance-tests",
+    "spec-driven-development",
+    "tesna"
+  ]
 }

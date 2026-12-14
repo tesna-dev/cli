@@ -1,6 +1,8 @@
 ---
 name: verify-prove-verdicts
 description: Exhaustively check that `tesna prove` calls a test case proven only when its test really failed a check without the change and passed with it, and that the upload and exit code never read as a pass otherwise. Use after any change to src/prove.ts (parseJUnit, rulesFor, RUNNERS, find, judge, withFailures, isOk) or to proveWith or proveRun in src/cli.ts, when adding a test runner or a JUnit shape, or when a review questions a verdict.
+metadata:
+  internal: true
 ---
 
 # Verify prove verdicts

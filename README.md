@@ -216,18 +216,25 @@ does not prove that a test failed before your change: that is what `prove` is fo
 
 ## Use it inside your agent
 
-The point is that an agent hears about agreed tests that do not pass before it says "done". There are three ways
-in, from lightest to most automatic. None of them is the gate: the pull request check (`tesna prove`) is.
+The point is that an agent agrees the test cases with you before it writes code, and says what is proven before it
+says "done". There are four ways in, from lightest to most automatic. None of them is the gate: the pull request
+check (`tesna prove`) is.
 
-**The skill.** `skills/tesna/SKILL.md` teaches an agent the whole loop: draft, wait for you to publish, `todo`,
-`start`, `story --json`, write the tests with the test key in the name, `link`, `check` while it works, commit,
-`prove` before the pull request, and never change a test to get green. It follows the open
-[Agent Skills](https://agentskills.io/specification) format, so the skills CLI installs it in agents that support
-skills:
+**The skill.** `skills/tesna/SKILL.md` is a short loop. When you name a story or describe a change, the agent reads
+the story (or drafts one) and sends you one message: three to six one-line test cases it will prove, a guard marked
+as one. It then waits for you to reply "agree" or edit a line. Only after that does it record your answer with
+`tesna agree`, write the tests with the test key in each name, run `tesna check` while it works, commit and run
+`tesna prove`. It ends by saying which test cases are proven, which prove nothing and which are still assumed. If
+`tesna agree` is refused, it tells you what Tesna said. Agreeing from the chat has to be on for the project
+(`tesna init` says whether it is). It follows the open [Agent Skills](https://agentskills.io/specification) format,
+so the skills CLI installs it in agents that support skills:
 
 ```sh
 npx skills add tesna-dev/cli
 ```
+
+Commit what it adds (`.claude/skills/tesna` and `skills-lock.json`): `tesna prove` refuses to run while the working
+tree has changes that are not committed, untracked files included.
 
 **The Claude Code plugin.** This repository is also a Claude Code plugin and a one-plugin marketplace. The plugin
 carries the same skill and a `Stop` hook that runs `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`:
@@ -237,10 +244,23 @@ claude plugin marketplace add tesna-dev/cli
 claude plugin install tesna@tesna
 ```
 
-**`tesna init --hooks`.** For a repository that should always have the gate, whoever has the plugin or not,
-`tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the repository (it creates the
-file or merges into it, and does nothing the second time). Commit it so your team gets it. Without `--hooks`, `init`
-never touches that file.
+**`tesna init --hooks`.** For a repository where every contributor's Claude Code should be sent back once, whether
+they have the plugin or not, `tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the
+repository (it creates the file or merges into it, and does nothing the second time). Commit it so your team gets it.
+Without `--hooks`, `init` never touches that file.
+
+**The hosted MCP endpoint.** An agent that speaks MCP can read stories and draft breakdowns without the CLI. Create
+an agent token in Tesna under Settings > Agents, then for Claude Code:
+
+```sh
+claude mcp add --transport http tesna https://app.tesna.dev/api/v1/mcp --header "Authorization: Bearer $TESNA_AGENT_TOKEN"
+```
+
+`check` and `prove` run your tests, so they stay in the CLI.
+
+Listings: the plugin marketplace file (`.claude-plugin/marketplace.json`) and the skill are read straight from this
+repository, so the lines above work today. A skills.sh page, an MCP Registry entry (`dev.tesna/tesna`) and a GitHub
+Marketplace page for the action only exist once each is submitted; `docs/listings.md` has the steps.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to
@@ -266,7 +286,7 @@ Copilot CLI documents that it also reads `.claude/settings.json` files in the re
 `Stop` entry there is handled
 ([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)), and Grok Build's
 documentation says the same, but it lists only `PreToolUse` and `UserPromptSubmit` as hooks that can block, so the
-gate does not hold there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
+hook cannot send the agent back there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
 contract and has not been run inside each of these agents; the skill and `check` work in any agent with a shell.
 
 ## License
