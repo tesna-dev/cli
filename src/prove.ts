@@ -347,30 +347,30 @@ const PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_auto
 
 export function tally(verdicts: Verdict[]) {
   const agreed = verdicts.filter((v) => !v.assumed);
-  const n = (k: Kind) => agreed.filter((v) => v.verdict === k).length;
-  const text = (k: Exclude<Kind, "proven">) => `${n(k)} ${COUNT[k][n(k) === 1 ? 0 : 1]}`;
   const assumed = verdicts.filter((v) => v.assumed);
-  const stories = [...new Set(assumed.map((v) => v.story))];
+  const n = (list: Verdict[], k: Kind) => list.filter((v) => v.verdict === k).length;
+  const text = (k: Exclude<Kind, "proven">, count: number) => `${count} ${COUNT[k][count === 1 ? 0 : 1]}`;
   return {
-    proven: n("proven"),
-    total: agreed.length - n("guard"),
-    guard: n("guard") ? text("guard") : "",
-    problems: PROBLEMS.filter(n).map((kind) => ({ kind, count: n(kind), text: text(kind) })),
+    proven: n(agreed, "proven"),
+    total: agreed.length - n(agreed, "guard"),
+    guard: n(agreed, "guard") ? text("guard", n(agreed, "guard")) : "",
+    problems: PROBLEMS.filter((k) => n(verdicts, k)).map((kind) => ({ kind, count: n(verdicts, kind), text: text(kind, n(verdicts, kind)) })),
+    agreed: agreed.length,
     assumed: assumed.length,
-    agree: stories.map((s) => `tesna agree ${s}`).join(" or "),
+    agree: [...new Set(assumed.map((v) => v.story))].map((s) => `tesna agree ${s}`),
   };
 }
 
 export const assumedNote = (t: ReturnType<typeof tally>, quote = "") =>
-  `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${quote}${t.agree}${quote}`;
+  `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
 
 export function summaryMarkdown(r: Result) {
   const t = tally(r.verdicts);
   const icon = (v: Verdict) => (isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
   const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
-  const headline = t.total || !t.assumed ? `${t.proven} of ${t.total} ${t.assumed ? "agreed " : ""}test cases proven` : "No agreed test cases yet";
+  const headline = t.total || !t.assumed ? `${t.proven} of ${t.total} ${t.assumed ? "agreed " : ""}test cases proven` : t.agreed ? "No agreed test cases to prove yet" : "No agreed test cases yet";
   return [
-    `### Tesna prove · ${headline}${t.assumed ? ` · ${t.assumed} assumed, not agreed yet` : ""}${t.guard && ` · ${t.guard}`}`,
+    `### Tesna prove · ${headline}${t.assumed ? ` · ${t.assumed} assumed, not agreed yet${t.problems.map((p) => ` · ${p.text}`).join("")}` : ""}${t.guard && ` · ${t.guard}`}`,
     "",
     `Stories ${r.stories.join(", ")} on commit \`${r.commit.slice(0, 7)}\`. Each test must fail without the change and pass with it.`,
     "",

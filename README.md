@@ -28,7 +28,7 @@ npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a revie
 npx @tesna-dev/cli agree         # you agreed the draft in chat: publish it
 npx @tesna-dev/cli agree TES-12 1 3   # you agreed test cases 1 and 3 of a story (or give their test keys)
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
-npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
+npx @tesna-dev/cli check TES-12  # quick check while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 
@@ -112,7 +112,8 @@ branch added or changed into the base, and runs them in both. Each test case of 
 
 A test case an agent added that nobody has agreed yet is **assumed**. `prove` still judges it like any other and
 still exits `1` when it is not proven, but the "agreed tests proven" counts leave it out, the report marks its row
-`(assumed)`, and the summary says how many are assumed and that nobody has agreed them. A person agrees them in
+`(assumed)`, and the summary says how many are assumed and that nobody has agreed them. One that is not proven is
+still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
 
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
@@ -186,8 +187,8 @@ jobs:
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
 to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
-`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (agreed test cases that
-have to be proven), `assumed` (test cases nobody has agreed yet, counted apart), `guards`, `uploaded`, `commit`.
+`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
+have to be proven), `assumed` (how many of the test cases nobody has agreed yet), `guards`, `uploaded`, `commit`.
 
 On a pull request the action also:
 
@@ -269,20 +270,31 @@ Listings: the plugin marketplace file (`.claude-plugin/marketplace.json`) and th
 repository, so the lines above work today. A skills.sh page, an MCP Registry entry (`dev.tesna/tesna`) and a GitHub
 Marketplace page for the action only exist once each is submitted; `docs/listings.md` has the steps.
 
-The hook's command pins the CLI version that wrote it and tells `npx` to use its cache before asking npm, to give up
-after 5 seconds, and to stay silent:
+The hook's command asks `npx` for any version from 0.5.0 up, to use what npm has cached before asking npm, to skip npm's
+security audit (a version range makes `npx` run one on every start, and with dropped packets it waits about 75 seconds),
+to stop waiting on a slow answer after 5 seconds, and to stay silent:
 
 ```sh
-npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@0.8.1 check --hook 2>/dev/null || true
+npx -y --prefer-offline --no-audit --fetch-retries=0 --fetch-timeout=5000 "@tesna-dev/cli@>=0.5.0" check --hook 2>/dev/null || true
 ```
 
-The first run on a machine downloads the CLI (about 2 seconds); after that the hook takes about a second and does
-not need npm at all. With npm unreachable it exits 0 in under a second, with nothing printed (without a cached copy it
-does nothing). Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest
-version on every run and can wait over a minute and print an error when npm cannot be reached. Run
-`tesna init --hooks` again to replace it: it changes only Tesna's own hook in `.claude/settings.json`, and
-`tesna doctor` says when the old command is still there. Because the version is pinned, the hook does not update
-itself: run `npx @tesna-dev/cli@latest init --hooks` (or update the plugin) to move it to a newer version.
+It is one fixed string, the same in the plugin, in `init --hooks` and here, with no version number that changes per
+release. The first run on a machine downloads the CLI (about 2 seconds); later runs take about a second plus the time
+your tests take. With the CLI cached, the hook does not wait on npm: if npm refuses connections it runs the cached CLI,
+and with nothing cached it ends in under a second and does nothing. One case is still slow: when packets to npm are
+dropped rather than refused and nothing is cached, `npx` waits about 75 seconds, once per Stop, until a run reaches
+npm.
+
+While the CLI is cached, the hook does not ask npm for a newer release. It moves to a new one after something else
+refreshes npm's package list: any other `npx @tesna-dev/cli ...` run (your agent makes one whenever it runs `check` or
+`prove`), or `npm cache clean --force`.
+
+Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest version on every
+run and can wait over a minute and print an error when npm cannot be reached. Run `tesna init --hooks` again to replace
+Tesna's own earlier commands in `.claude/settings.json` with the current one; it changes nothing else. A Tesna hook you
+wrapped or edited yourself (for example `cd app && npx ...`) is left alone, and `init` and `tesna doctor` print the line
+to replace it with. The hook prints nothing when something goes wrong, on purpose. If it seems to do nothing, run
+`npx @tesna-dev/cli doctor`: it checks the Node version (20 or newer) and the hook's command.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to

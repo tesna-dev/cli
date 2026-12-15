@@ -491,11 +491,10 @@ test("prove says which test cases are assumed, counts only the agreed ones, and 
       assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed → passed/);
       assert.match(got!.out, /✗ fails \(assumed\) +Pays in full +failed → failed/);
       assert.match(got!.out, /✓ proven +Rejects an expired card +failed → passed/);
-      assert.match(got!.out, /\n1 of 2 agreed tests proven: failed before your change, pass with it\.\n2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: tesna agree TES-1\n1 guard still passes\.\n\nNext:\n {2}1 proves nothing: /);
-      assert.doesNotMatch(got!.out, /fails: fix the code/);
-      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=1\ntotal=2\nassumed=2\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n/);
+      assert.match(got!.out, /\n1 of 2 agreed tests proven\.\n2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: tesna agree TES-1\n1 guard still passes\.\n\nNext:\n {2}1 proves nothing: .*\n {2}1 fails: fix the code, not the test case\n/);
+      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nassumed=2\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n/);
       const markdown = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
-      assert.match(markdown, /^### Tesna prove · 1 of 2 agreed test cases proven · 2 assumed, not agreed yet · 1 guard still passes\n/);
+      assert.match(markdown, /^### Tesna prove · 1 of 2 agreed test cases proven · 2 assumed, not agreed yet · 1 proves nothing · 1 fails · 1 guard still passes\n/);
       assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(assumed, not agreed yet\) \|/);
       assert.match(markdown, /2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: `tesna agree TES-1`\n/);
     } finally {

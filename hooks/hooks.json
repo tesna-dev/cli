@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@0.8.1 check --hook 2>/dev/null || true",
+            "command": "npx -y --prefer-offline --no-audit --fetch-retries=0 --fetch-timeout=5000 \"@tesna-dev/cli@>=0.5.0\" check --hook 2>/dev/null || true",
             "timeout": 300
           }
         ]
