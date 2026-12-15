@@ -123,10 +123,10 @@ test("a workflow that runs the Tesna action or CLI is a Tesna workflow, any othe
 
 test("a changed Tesna workflow is flagged, not blocked", () => {
   const flags = workflowFlags([".github/workflows/tesna.yml"]);
-  assert.deepEqual(flags, [{ kind: "workflow_changed", file: ".github/workflows/tesna.yml", detail: "this workflow runs Tesna and was changed on this branch: read the change before you trust this result" }]);
+  assert.deepEqual(flags, [{ kind: "workflow_changed", file: ".github/workflows/tesna.yml", detail: "runs Tesna and changed here: read it before you trust this result" }]);
   const result = { commit: "abc1234def", base: "1620686bbb", stories: ["TES-1"], verdicts: proven(), flags };
-  assert.match(renderReport(result, { color: false, width: 120 }), /\nChanged files worth a look\n {2}! \.github\/workflows\/tesna\.yml\n {6}this workflow runs Tesna and was changed on this branch: read the change before you trust this result\n/);
-  assert.match(summaryMarkdown(result), /#### Changed files worth a look\n\n- `\.github\/workflows\/tesna\.yml`: this workflow runs Tesna/);
+  assert.match(renderReport(result, { color: false, width: 120 }), /\nChanged files worth a look\n {2}! \.github\/workflows\/tesna\.yml\n {6}runs Tesna and changed here: read it before you trust this result\n/);
+  assert.match(summaryMarkdown(result), /#### Changed files worth a look\n\n- `\.github\/workflows\/tesna\.yml`: runs Tesna and changed here/);
   const mixed = { ...result, flags: [{ kind: "skip_added", file: "a.test.ts", detail: "skips a test" }, ...flags] };
   assert.match(summaryMarkdown(mixed), /#### Changed files worth a look/);
   assert.match(summaryMarkdown({ ...result, flags: [mixed.flags[0]] }), /#### Changed tests worth a look/);
@@ -371,7 +371,7 @@ test("a branch that edits the workflow running Tesna is flagged for that file on
     async () => {
       const { code, stdout } = await ran(["prove", "--json"]);
       assert.equal(code, EXIT.failed);
-      assert.deepEqual(JSON.parse(stdout).flags, [{ kind: "workflow_changed", file: ".github/workflows/tesna.yml", detail: "this workflow runs Tesna and was changed on this branch: read the change before you trust this result" }]);
+      assert.deepEqual(JSON.parse(stdout).flags, [{ kind: "workflow_changed", file: ".github/workflows/tesna.yml", detail: "runs Tesna and changed here: read it before you trust this result" }]);
     },
     { workflow: true },
   );

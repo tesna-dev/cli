@@ -1,0 +1,13 @@
+<testsuites id="" name="" tests="2" failures="0" skipped="0" errors="0" time="0.507357">
+<testsuite name="retry.spec.ts" timestamp="2026-12-15T13:55:42.195Z" hostname="" tests="2" failures="0" skipped="0" time="0.005" errors="0">
+<testcase name="tes-1.r1 passes on the second attempt" classname="retry.spec.ts" time="0.005">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/retry-tes-1-r1-passes-on-the-second-attempt/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.r2 always passes" classname="retry.spec.ts" time="0">
+</testcase>
+</testsuite>
+</testsuites>

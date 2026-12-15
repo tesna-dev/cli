@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="5" skipped="0" tests="5" time="0.020" timestamp="2026-12-15T14:53:01.111892+01:00" hostname=""><testcase classname="test_unit.UnitTear" name="test_tes_1_u1_unittest_teardown" time="0.000"><failure message="RuntimeError: tearDown exploded">self = &lt;test_unit.UnitTear testMethod=test_tes_1_u1_unittest_teardown&gt;
+
+    def tearDown(self):
+&gt;       raise RuntimeError("tearDown exploded")
+E       RuntimeError: tearDown exploded
+
+test_unit.py:5: RuntimeError</failure></testcase><testcase classname="test_unit.UnitCleanup" name="test_tes_1_u2_unittest_cleanup" time="0.000"><failure message="RuntimeError: cleanup exploded">def clean():
+&gt;       raise RuntimeError("cleanup exploded")
+E       RuntimeError: cleanup exploded
+
+test_unit.py:12: RuntimeError</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u3_unittest_body_key_error" time="0.000"><failure message="KeyError: 'x'">self = &lt;test_unit.UnitBody testMethod=test_tes_1_u3_unittest_body_key_error&gt;
+
+    def test_tes_1_u3_unittest_body_key_error(self):
+&gt;       {}["x"]
+E       KeyError: 'x'
+
+test_unit.py:17: KeyError</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u4_unittest_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">self = &lt;test_unit.UnitBody testMethod=test_tes_1_u4_unittest_assert_equal&gt;
+
+    def test_tes_1_u4_unittest_assert_equal(self):
+&gt;       self.assertEqual(1, 2)
+E       AssertionError: 1 != 2
+
+test_unit.py:19: AssertionError</failure></testcase><testcase classname="test_unit" name="test_tes_1_u5_decorated" time="0.000"><failure message="KeyError: 'x'">def test_tes_1_u5_decorated():
+        import functools
+        def deco(f):
+            @functools.wraps(f)
+            def wrapper(*a, **k):
+                return f(*a, **k)
+            return wrapper
+        @deco
+        def inner():
+            {}["x"]
+&gt;       inner()
+
+test_unit.py:31: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+test_unit.py:26: in wrapper
+    return f(*a, **k)
+           ^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    @deco
+    def inner():
+&gt;       {}["x"]
+E       KeyError: 'x'
+
+test_unit.py:30: KeyError</failure></testcase></testsuite></testsuites>

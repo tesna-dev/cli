@@ -1,7 +1,7 @@
 import { mentions } from "./prove.ts";
 
 export type Flag = {
-  kind: "test_file_deleted" | "assertions_removed" | "skip_added" | "only_added" | "test_removed" | "workflow_changed";
+  kind: "test_file_deleted" | "assertions_removed" | "skip_added" | "only_added" | "test_removed" | "workflow_changed" | "config_changed";
   file: string;
   detail: string;
 };
@@ -53,4 +53,7 @@ export function tamperFlags(diff: string, keys: (string | null)[]): Flag[] {
 }
 
 export const workflowFlags = (files: string[]): Flag[] =>
-  files.map((file) => ({ kind: "workflow_changed", file, detail: "this workflow runs Tesna and was changed on this branch: read the change before you trust this result" }));
+  files.map((file) => ({ kind: "workflow_changed", file, detail: "runs Tesna and changed here: read it before you trust this result" }));
+
+export const configFlags = (changes: { file: string; keys: readonly string[] }[]): Flag[] =>
+  changes.map(({ file, keys }) => ({ kind: "config_changed", file, detail: `${keys.join(", ")} changed here: read it before you trust this result` }));

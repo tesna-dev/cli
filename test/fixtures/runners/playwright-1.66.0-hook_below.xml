@@ -1,0 +1,28 @@
+<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="1" time="1.8228809999999998">
+<testsuite name="hook_below.spec.ts" timestamp="2026-12-15T14:46:11.907Z" hostname="" tests="1" failures="0" skipped="0" time="1.506" errors="1">
+<testcase name="tes-1.h9 beforeEach test timeout declared below the test" classname="hook_below.spec.ts" time="1.506">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_below-tes-1-h9-before-e2555-out-declared-below-the-test/error-context.md]]
+]]>
+</system-out>
+<error message="Test timeout of 1500ms exceeded while running &quot;beforeEach&quot; hook." type="Error">
+<![CDATA[  hook_below.spec.ts:3:1 › tes-1.h9 beforeEach test timeout declared below the test ────────────────
+
+    Test timeout of 1500ms exceeded while running "beforeEach" hook.
+
+      3 | test("tes-1.h9 beforeEach test timeout declared below the test", async () => {});
+      4 |
+    > 5 | test.beforeEach(async () => {
+        |      ^
+      6 |   await new Promise((r) => setTimeout(r, 5000));
+      7 | });
+      8 |
+        at /work/pw/tests/hook_below.spec.ts:5:6
+
+    Error Context: ../test-results/hook_below-tes-1-h9-before-e2555-out-declared-below-the-test/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+</testsuites>

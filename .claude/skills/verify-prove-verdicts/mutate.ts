@@ -8,14 +8,14 @@ import { parseJUnit } from "../../../src/prove.ts";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: string }[] = [
-  { breaks: "an error counts as a failed check again", file: "src/prove.ts", from: ": rules.error", to: ': "failed"' },
+  { breaks: "an error that no runner reads counts as a failed check again", file: "src/prove.ts", from: ": (read() ?? rules.error)", to: ': (read() ?? "failed")' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
   { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || REFUSED.test(failure.text)", to: "" },
   { breaks: "WebKit's refused connection on Linux and Windows, written as a failure, counts as a failed check", file: "src/prove.ts", from: "page\\.goto: Could(?: not|n't) connect/", to: "page\\.goto: Could not connect to (?:the )?server/" },
   { breaks: "WebKit's refused connection on Windows, written as an error, counts as a failed check", file: "src/prove.ts", from: "Could(?: not|n't) connect to (?:the )?server/i", to: "Could not connect to (?:the )?server/i" },
   { breaks: "an assertion that mentions a refused connection counts as an app that did not answer", file: "src/prove.ts", from: "REFUSED.test(failure.text)", to: "UNREACHABLE.test(failure.text)" },
   { breaks: "a step that ran out of time in e2e counts as a failed check", file: "src/prove.ts", from: "STEP_TIMEOUT|", to: "" },
-  { breaks: "a step e2e's model could not judge counts as a failed check", file: "src/prove.ts", from: 'rules.noVerdict?.test(attr(failure.attrs, "type"))', to: "false" },
+  { breaks: "a step e2e's model could not judge counts as a failed check", file: "src/prove.ts", from: "rules.noVerdict?.test(entry!.type)", to: "false" },
   { breaks: "an error before the change counts as proof", file: "src/prove.ts", from: 'b === "failed" ? "proven"', to: 'b === "failed" || b === "errored" ? "proven"' },
   { breaks: "the last target decides, not the worst (find)", file: "src/prove.ts", from: "found = worse(found, outcome);", to: "found = outcome;" },
   { breaks: "the last target decides, not the worst (parseJUnit)", file: "src/prove.ts", from: "results.set(key, worse(results.get(key), outcome));", to: "results.set(key, outcome);" },
@@ -49,14 +49,14 @@ const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: 
   { breaks: "the status says failed before, pass after on a run that is red", file: "src/github.ts", from: "t.total && !t.problems.length ?", to: "t.total ?" },
   { breaks: "the status says no test is agreed when only guards are", file: "src/github.ts", from: 't.agreed ? "No agreed tests to prove yet" : "No agreed tests yet"', to: '"No agreed tests yet"' },
   { breaks: "the terminal says failed before your change, pass with it on a run that is red", file: "src/report.ts", from: '${t.problems.length && t.assumed ? "" : ": failed before your change, pass with it"}', to: ": failed before your change, pass with it" },
-  { breaks: "the terminal gives no Next advice when an assumed test case is red", file: "src/report.ts", from: 'if (t.problems.length) lines.push("", "Next:"', to: 'if (t.problems.length && !t.assumed) lines.push("", "Next:"' },
+  { breaks: "the terminal gives no Next advice when an assumed test case is red", file: "src/report.ts", from: "if (t.problems.length) {", to: "if (t.problems.length && !t.assumed) {" },
   { breaks: "assumed never reaches the verdict", file: "src/cli.ts", from: "guard: t.guard, assumed: t.assumed", to: "guard: t.guard" },
   { breaks: "the upload leaves out assumed test cases", file: "src/cli.ts", from: 'const reportable = automated.filter((v) => v.after && v.after !== "missing");', to: 'const reportable = automated.filter((v) => v.after && v.after !== "missing" && !v.assumed);' },
   { breaks: "prove exits 0 when only an assumed test case fails", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.length > 0 && verdicts.filter((v) => !v.assumed).every(isOk)" },
   { breaks: "a rerun that differs before the change does not make a case flaky", file: "src/prove.ts", from: "if (steady(runs.before) && steady(runs.after))", to: "if (steady(runs.after))" },
   { breaks: "a rerun that differs with the change does not make a case flaky", file: "src/prove.ts", from: "if (steady(runs.before) && steady(runs.after))", to: "if (steady(runs.before))" },
   { breaks: "a flaky case reads as proven", file: "src/prove.ts", from: 'return { ...v, verdict: "flaky", before', to: 'return { ...v, verdict: "proven", before' },
-  { breaks: "a flaky case keeps the first head outcome, so it can read passed", file: "src/prove.ts", from: "after: worst(runs.after), runs };", to: "after: v.after, runs };" },
+  { breaks: "a flaky case keeps the first head outcome, so it can read passed", file: "src/prove.ts", from: "after: worst(runs.after), runs, message", to: "after: v.after, runs, message" },
   { breaks: "a rerun that did not report counts as steady", file: "src/prove.ts", from: '?? ("missing" as const))];', to: '?? first!)];' },
   { breaks: "no test case is rerun", file: "src/prove.ts", from: "const candidates = opts.rerun ? judge(", to: "const candidates = false ? judge(" },
   { breaks: "the rerun count is zero", file: "src/prove.ts", from: "export const RERUNS = 2;", to: "export const RERUNS = 0;" },
@@ -68,13 +68,40 @@ const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: 
   { breaks: "the fallback proof for a flaky case is proven", file: "src/cli.ts", from: 'fallback: v.after === "passed" ? "no_baseline" : "fails"', to: 'fallback: "proven"' },
   { breaks: "the upload is never resent when the server does not know flaky", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (false && /proof/i.test(body.error ?? "")' },
   { breaks: "the upload is resent for any 400", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (res.status === 400', by: "test/airtight.test.ts" },
-  { breaks: "Playwright errors count as failures again", file: "src/prove.ts", from: 'errorIsNoRun: true, crashed: playwrightCrash', to: 'crashed: playwrightCrash' },
   { breaks: "pytest errors count as failures again", file: "src/prove.ts", from: 'name: "pytest", errorIsNoRun: true,', to: 'name: "pytest",' },
-  { breaks: "a Playwright 1.58 crash counts as a failure", file: "src/prove.ts", from: 'if (type !== "FAILURE") return false;', to: "return false;" },
-  { breaks: "a Playwright 1.58 expect failure counts as a crash", file: "src/prove.ts", from: "return !MATCHER.test(", to: "return MATCHER.test(" },
-  { breaks: "a pytest exception inside a test counts as a failure", file: "src/prove.ts", from: 'type === "" && EXCEPTION.test(', to: "false && EXCEPTION.test(" },
-  { breaks: "a pytest AssertionError counts as a crash", file: "src/prove.ts", from: "/^(?!AssertionError\\b|Failed\\b)", to: "/^(?!Failed\\b)" },
-  { breaks: "a pytest pytest.fail counts as a crash", file: "src/prove.ts", from: "/^(?!AssertionError\\b|Failed\\b)", to: "/^(?!AssertionError\\b)" },
+  { breaks: "an error is not read for what raised it", file: "src/prove.ts", from: ": (read() ?? rules.error)", to: ": rules.error" },
+  { breaks: "a failure is not read for what raised it", file: "src/prove.ts", from: ': (read() ?? "failed")', to: ': "failed"' },
+  { breaks: "a fixture in another file reads as the test body", file: "src/prove.ts", from: 'return a === b || a.endsWith(`/${b}`);', to: "return true;" },
+  { breaks: "an error raised above the test reads as the test body", file: "src/prove.ts", from: "Number(raised[2]) >= Number(test[2])", to: "Number(raised[2]) >= 0" },
+  { breaks: "the stack is not read at all", file: "src/prove.ts", from: "if (raised && !(sameFile(raised[1], test[1])", to: "if (false && !(sameFile(raised![1], test[1])" },
+  { breaks: "an action timeout in the test body counts as a crash", file: "src/prove.ts", from: "|TimeoutError: (?!browserType\\.)", to: "" },
+  { breaks: "a browser launch that timed out reads as a failed check", file: "src/prove.ts", from: "TimeoutError: (?!browserType\\.)", to: "TimeoutError: " },
+  { breaks: "an AssertionError in the test body counts as a crash", file: "src/prove.ts", from: "AssertionError\\b|TimeoutError", to: "TimeoutError" },
+  { breaks: "a test timeout in the test body counts as a crash", file: "src/prove.ts", from: "|Test timeout of \\d+ms exceeded\\.$)/", to: ")/" },
+  { breaks: "a custom matcher in the test body counts as a crash", file: "src/prove.ts", from: '(first.startsWith("Error: ") && EXPECT_CALL.test(statement(inner)))', to: "false" },
+  { breaks: "an expect split over lines counts as a crash", file: "src/prove.ts", from: "/^\\s*\\./.test(rows[at][2]) ?", to: "false ?" },
+  { breaks: "a thrown error in the test body counts as a failed check", file: "src/prove.ts", from: 'EXPECT_CALL.test(statement(inner))) ? "failed" : "errored";', to: 'EXPECT_CALL.test(statement(inner))) ? "failed" : "failed";' },
+  { breaks: "a pytest import that cannot resolve inside the test counts as a failed check", file: "src/prove.ts", from: "IMPORT.test(message.trim()) ||", to: "" },
+  { breaks: "a pytest SyntaxError counts as a failed check", file: "src/prove.ts", from: "|| SYNTAX.test(message) ||", to: "||" },
+  { breaks: "a unittest setUp or tearDown that raises counts as a failed check", file: "src/prove.ts", from: "|| UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? \"\") ?", to: "?" },
+  { breaks: "a pytest exception inside a test counts as a crash", file: "src/prove.ts", from: 'UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "failed";', to: 'UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "errored";' },
+  { breaks: "the report of an earlier run stays in place for the next run", file: "src/prove.ts", from: "  await rm(junit, { force: true });\n", to: "" },
+  { breaks: "a run again keeps the Playwright retries", file: "src/prove.ts", from: "again ? rerunCommand(template) : template", to: "template", by: "test/rerun.test.ts" },
+  { breaks: "a run again that sets its own Playwright retries keeps them", file: "src/prove.ts", from: '.replace(/\\s--retries(?:=|\\s+)\\d+/g, "")', to: "", by: "test/rerun.test.ts" },
+  { breaks: "when no test file changed the proven cases are not looked for in the tracked files", file: "src/prove.ts", from: "const pool = changed.length ? changed : tracked;", to: "const pool = changed;", by: "test/rerun.test.ts" },
+  { breaks: "a test command without {files} is rerun", file: "src/prove.ts", from: 'if (!template.includes("{files}"))', to: "if (false)", by: "test/rerun.test.ts" },
+  { breaks: "a case whose key is not in a changed file is not rerun with the changed files", file: "src/prove.ts", from: "if (lost.length && changed.length) return", to: "if (false) return", by: "test/rerun.test.ts" },
+  { breaks: "a case that was not rerun is settled on reruns it never had", file: "src/prove.ts", from: " || reruns.skip?.includes(v.test_key)", to: "", by: "test/rerun.test.ts" },
+  { breaks: "the line that says why a case was not run again is dropped", file: "src/prove.ts", from: "if (plan.note) notes.push(plan.note);", to: "", by: "test/rerun.test.ts" },
+  { breaks: "the failed run with the change is numbered from the wrong run", file: "src/prove.ts", from: "failed + 2} of", to: "failed + 1} of", by: "test/rerun.test.ts" },
+  { breaks: "a run that differs and one that reported nothing read the same", file: "src/prove.ts", from: "return steady(v.runs.before) && steady(v.runs.after) && [", to: "return [", by: "test/rerun.test.ts" },
+  { breaks: "a silent run again keeps the words for a test that gave different results", file: "src/report.ts", from: "rerunSilent(v) ? SILENT_WORD : WORDS[v.verdict]", to: "WORDS[v.verdict]", by: "test/rerun.test.ts" },
+  { breaks: "a comment that mentions tesna prove makes a file a Tesna workflow", file: "src/prove.ts", from: ".test(withoutComments(text));", to: ".test(text);", by: "test/rerun.test.ts" },
+  { breaks: "a change to the test command in tesna.yaml is not flagged", file: "src/prove.ts", from: 'const CONFIG_KEYS = ["test", "tests", "install"] as const;', to: 'const CONFIG_KEYS = ["tests", "install"] as const;', by: "test/rerun.test.ts" },
+  { breaks: "a change to the tests glob in tesna.yaml is not flagged", file: "src/prove.ts", from: 'const CONFIG_KEYS = ["test", "tests", "install"] as const;', to: 'const CONFIG_KEYS = ["test", "install"] as const;', by: "test/rerun.test.ts" },
+  { breaks: "a change to the install command in tesna.yaml is not flagged", file: "src/prove.ts", from: 'const CONFIG_KEYS = ["test", "tests", "install"] as const;', to: 'const CONFIG_KEYS = ["test", "tests"] as const;', by: "test/rerun.test.ts" },
+  { breaks: "a change to another key in tesna.yaml is flagged", file: "src/prove.ts", from: 'const CONFIG_KEYS = ["test", "tests", "install"] as const;', to: 'const CONFIG_KEYS = ["test", "tests", "install", "env", "project"] as const;', by: "test/rerun.test.ts" },
+  { breaks: "the flags for tesna.yaml are not reported", file: "src/cli.ts", from: ", ...configFlags(proof.configs)]", to: "]", by: "test/rerun.test.ts" },
   { breaks: "a changed Tesna workflow is not flagged", file: "src/prove.ts", from: "if (paths.length && texts.some(runsTesna))", to: "if (false)", by: "test/airtight.test.ts" },
 ];
 
@@ -103,7 +130,8 @@ if (!baseline) {
 }
 console.log(`Baseline: ${[...baseline].filter(([, n]) => n > 0).map(([name, n]) => `${n} on "${name}"`).join(", ") || "every property holds"}\n`);
 let missed = 0;
-for (const m of MUTATIONS) {
+const [slice, slices] = (process.env.MUTATE_SLICE ?? "0/1").split("/").map(Number);
+for (const m of MUTATIONS.filter((_, i) => i % slices === slice)) {
   const path = join(root, m.file);
   const original = readFileSync(path, "utf8");
   if (original.split(m.from).length !== 2) {

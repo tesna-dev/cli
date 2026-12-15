@@ -49,22 +49,49 @@ function failureText(body: string) {
 const UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 const REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
 
-type Crash = (failure: { type: string; message: string; inner: string }) => boolean;
+type Entry = { tag: "failure" | "error"; type: string; message: string; inner: string };
 
-export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; crashed?: Crash[] };
+type Reader = (entry: Entry) => "errored" | "failed" | undefined;
 
-const MATCHER = /expect\(.*?\)\.(?:not\.)?\w+/;
-const CODE_FRAME = /^\s*(?:>\s*)?\d+ \|/;
-const EXCEPTION = /^(?!AssertionError\b|Failed\b)(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::\s|$)/;
+export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; readers?: Reader[] };
 
-const playwrightCrash: Crash = ({ type, inner }) => {
-  if (type !== "FAILURE") return false;
-  const lines = inner.split("\n").slice(1);
-  const frame = lines.findIndex((l) => CODE_FRAME.test(l) || /^\s+at /.test(l));
-  return !MATCHER.test((frame < 0 ? lines : lines.slice(0, frame)).join("\n"));
+const TEST_AT = /^(?:\[[^\]]*\] › )*(.+?):(\d+):\d+ › /;
+const STACK_AT = /^\s+at (?:async )?(?:.*? \()?(.+?):(\d+):\d+\)?\s*$/gm;
+const SOURCE_ROW = /^\s*(>)?\s*\d+ \| (.*)$/gm;
+const CHECK_LINE = /^(?:AssertionError\b|TimeoutError: (?!browserType\.)|Test timeout of \d+ms exceeded\.$)/;
+const EXPECT_CALL = /\bexpect(?:\.\w+)*\s*\([\s\S]*\)\s*\.\s*(?:not\s*\.\s*)?\w+\s*\(/;
+
+const sameFile = (stack: string, test: string) => {
+  const [a, b] = [stack, test].map((p) => p.replaceAll("\\", "/"));
+  return a === b || a.endsWith(`/${b}`);
 };
 
-const pytestCrash: Crash = ({ type, message }) => type === "" && EXCEPTION.test(message.split(/\n|&#10;/)[0].trim());
+function statement(inner: string) {
+  const rows = [...inner.matchAll(SOURCE_ROW)];
+  const at = rows.findIndex((row) => row[1]);
+  if (at < 0) return "";
+  return /^\s*\./.test(rows[at][2]) ? rows.slice(Math.max(0, at - 2), at + 1).map((row) => row[2]).join("\n") : rows[at][2];
+}
+
+const playwrightReader: Reader = ({ inner }) => {
+  const lines = inner.trim().split("\n");
+  const test = lines[0].match(TEST_AT);
+  if (!test) return undefined;
+  const first = lines.slice(1).map((l) => l.trim()).find(Boolean) ?? "";
+  const raised = [...inner.matchAll(STACK_AT)].at(-1);
+  if (raised && !(sameFile(raised[1], test[1]) && Number(raised[2]) >= Number(test[2]))) return "errored";
+  return CHECK_LINE.test(first) || (first.startsWith("Error: ") && EXPECT_CALL.test(statement(inner))) ? "failed" : "errored";
+};
+
+const IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
+const SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
+const FIRST_DEF = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/m;
+const UNITTEST_HOOK = /^(?:setUp|tearDown|asyncSetUp|asyncTearDown)$/;
+
+const pytestReader: Reader = ({ tag, type, message, inner }) => {
+  if (tag !== "failure" || type !== "") return undefined;
+  return IMPORT.test(message.trim()) || SYNTAX.test(message) || UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "failed";
+};
 
 function element(body: string, tag: string) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
@@ -74,21 +101,24 @@ function element(body: string, tag: string) {
 export function parseJUnit(xml: string, failures?: Map<string, string>, rules: Rules = { error: "errored" }) {
   const results = new Map<string, Outcome>();
   const attr = (tag: string, name: string) =>
-    tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
+    unescapeXml(tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined) ?? "");
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
     const failure = element(body, "failure");
     const error = element(body, "error");
+    const found = failure ?? error;
+    const entry = found && { tag: failure ? ("failure" as const) : ("error" as const), type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner };
+    const read = () => rules.readers?.map((reader) => reader(entry!)).find((o) => o !== undefined);
     const outcome: Outcome = failure
-      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text) || rules.crashed?.some((crashed) => crashed({ type: attr(failure.attrs, "type"), message: attr(failure.attrs, "message"), inner: failure.inner }))
+      ? rules.noVerdict?.test(entry!.type) || REFUSED.test(failure.text)
         ? "errored"
-        : "failed"
+        : (read() ?? "failed")
       : error
         ? UNREACHABLE.test(error.text)
           ? "errored"
-          : rules.error
+          : (read() ?? rules.error)
         : /<skipped\b/.test(body)
           ? "skipped"
           : "passed";
@@ -113,7 +143,7 @@ export type Verdict = Case & {
   message?: string;
 };
 export type Flag = { kind: string; file: string; detail: string };
-export type Result = { ok?: boolean; commit: string; base?: string; stories: string[]; uploaded?: number; verdicts: Verdict[]; flags?: Flag[] };
+export type Result = { ok?: boolean; commit: string; base?: string; stories: string[]; uploaded?: number; verdicts: Verdict[]; flags?: Flag[]; notes?: string[] };
 
 export const isOk = (v: Verdict) => v.verdict === "proven" || v.verdict === "guard";
 
@@ -153,19 +183,37 @@ export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<st
 
 export const RERUNS = 2;
 
-export type Reruns = { before: Map<string, Outcome>[]; after: Map<string, Outcome>[] };
+export type Reruns = { before: Map<string, Outcome>[]; after: Map<string, Outcome>[]; afterFailures?: Map<string, string>[]; skip?: (string | null)[] };
 
 const worst = (runs: (Outcome | "missing")[]) => runs.reduce<Outcome | undefined>((a, o) => (o === "missing" ? a : worse(a, o)), undefined) ?? "missing";
+
+const failureFor = (v: Verdict, from: Map<string, string>) => (v.test_key && from.get(v.test_key)) || from.get(v.title.trim()) || [...from].find(([name]) => v.test_key && mentions(name, v.test_key))?.[1];
+
+export const rerunSilent = (v: Verdict) => {
+  if (v.verdict !== "flaky" || !v.runs) return false;
+  const reported = (runs: (Outcome | "missing")[]) => runs.filter((o) => o !== "missing");
+  const steady = (runs: (Outcome | "missing")[]) => reported(runs).every((o) => o === runs[0]);
+  return steady(v.runs.before) && steady(v.runs.after) && [...v.runs.before, ...v.runs.after].includes("missing");
+};
+
+function flakyMessage(v: Verdict, runs: Runs, reruns: Reruns) {
+  const failed = reruns.after.findIndex((m) => ["failed", "errored"].includes(find(m, v) ?? ""));
+  if (failed >= 0) {
+    const text = reruns.afterFailures?.[failed] && failureFor(v, reruns.afterFailures[failed]);
+    return `Run ${failed + 2} of ${RERUNS + 1} with your change failed${text ? `:\n${text}` : "."}`;
+  }
+  return rerunSilent({ ...v, verdict: "flaky", runs }) ? "A run again reported nothing for this test, so it could not be compared with the first." : undefined;
+}
 
 export function settle(verdicts: Verdict[], reruns: Reruns): Verdict[] {
   if (!reruns.before.length && !reruns.after.length) return verdicts;
   return verdicts.map((v) => {
-    if (v.verdict !== "proven") return v;
+    if (v.verdict !== "proven" || reruns.skip?.includes(v.test_key)) return v;
     const side = (first: Verdict["before"], more: Map<string, Outcome>[]) => [first!, ...more.map((m) => find(m, v) ?? ("missing" as const))];
     const runs = { before: side(v.before, reruns.before), after: side(v.after, reruns.after) };
     const steady = ([first, ...rest]: (Outcome | "missing")[]) => rest.every((o) => o === first);
     if (steady(runs.before) && steady(runs.after)) return { ...v, runs };
-    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs };
+    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs, message: flakyMessage(v, runs, reruns) };
   });
 }
 
@@ -179,9 +227,7 @@ export function withFailures(verdicts: Verdict[], failures: Map<string, string>,
   return verdicts.map((v) => {
     const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
     if (v.verdict !== "fails" && !erroredBefore) return v;
-    const from = erroredBefore ? baseFailures : failures;
-    const key = v.test_key;
-    const text = (key && from.get(key)) || from.get(v.title.trim()) || [...from].find(([name]) => key && mentions(name, key))?.[1];
+    const text = failureFor(v, erroredBefore ? baseFailures : failures);
     if (erroredBefore) return { ...v, message: `Without your change the test errored before it could check anything${text ? `:\n${text}` : "."}` };
     return text ? { ...v, message: text } : v;
   });
@@ -197,6 +243,10 @@ export const LABEL: Record<Kind, string> = {
   not_run: "no test ran for it",
   not_automated: "not automated yet",
 };
+
+export const SILENT_LABEL = "not proven: a run again reported nothing for it, so it was not compared";
+
+export const labelOf = (v: Verdict) => (rerunSilent(v) ? SILENT_LABEL : LABEL[v.verdict]);
 
 export function storyKeys(text: string, projectKey: string) {
   const escaped = projectKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -287,6 +337,11 @@ export function e2eReport(dir: string) {
   }
 }
 
+export function rerunCommand(template: string) {
+  if (!runnersIn(template).some((r) => r.retriesOff)) return template;
+  return template.replace(/\s--retries(?:=|\s+)\d+/g, "").replace(/(?<![\w-])playwright test(?![\w-])/g, "$& --retries=0");
+}
+
 export async function runTests(
   dir: string,
   template: string,
@@ -294,10 +349,12 @@ export async function runTests(
   quiet: boolean,
   failures?: Map<string, string>,
   junit = join(dir, ".tesna-junit.xml"),
+  again = false,
 ) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e) await rm(e2e, { force: true });
-  await shell(testCommand(template, files, junit), dir, quiet, {
+  await rm(junit, { force: true });
+  await shell(testCommand(again ? rerunCommand(template) : template, files, junit), dir, quiet, {
     TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
@@ -311,16 +368,28 @@ export async function runTests(
   return new Map<string, Outcome>();
 }
 
-async function rerunFiles(dir: string, files: string[], candidates: Case[]) {
-  const texts = await Promise.all(files.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
+const once = (subject: string, plural: boolean, why: string) => `${subject} ran once and ${plural ? "were" : "was"} not run again to check ${plural ? "they are" : "it is"} stable: ${why}.`;
+
+const NO_FILE = "no test file holding the key or title was found";
+
+export async function rerunPlan(dir: string, changed: string[], tracked: string[], candidates: Case[], template: string) {
+  const none = (why: string) => ({ files: [] as string[], skip: candidates.map((c) => c.test_key), note: once(`The proven test case${candidates.length > 1 ? "s" : ""}`, candidates.length > 1, why) });
+  if (!template.includes("{files}")) return none("the test command in tesna.yaml has no {files}, so another run would run every test");
+  const pool = changed.length ? changed : tracked;
+  const texts = await Promise.all(pool.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
   const picked = new Set<number>();
+  const lost: Case[] = [];
   for (const c of candidates) {
     const needles = [c.test_key, c.title.trim()].filter(Boolean).map((n) => n!.toLowerCase());
     const found = texts.flatMap((t, i) => (needles.some((n) => t.includes(n)) ? [i] : []));
-    if (!found.length) return files;
-    for (const i of found) picked.add(i);
+    if (found.length) found.forEach((i) => picked.add(i));
+    else lost.push(c);
   }
-  return files.filter((_, i) => picked.has(i));
+  if (lost.length && changed.length) return { files: changed, skip: [] as (string | null)[], note: undefined };
+  if (!picked.size) return none(NO_FILE);
+  const shown = lost.slice(0, 3).map((c) => c.test_key);
+  const names = `${shown.join(", ")}${lost.length > shown.length ? ` and ${lost.length - shown.length} more` : ""}`;
+  return { files: pool.filter((_, i) => picked.has(i)), skip: lost.map((c) => c.test_key), note: lost.length ? once(names, lost.length > 1, NO_FILE) : undefined };
 }
 
 export async function proveCommit(opts: {
@@ -368,22 +437,35 @@ export async function proveCommit(opts: {
     const refs = `${branch}\n${log}`;
     const planned = await opts.cases(refs);
     const candidates = opts.rerun ? judge(planned.cases, before, after).filter((v) => v.verdict === "proven") : [];
-    const reruns: Reruns = { before: [], after: [] };
+    const reruns: Reruns = { before: [], after: [], afterFailures: [] };
+    const notes: string[] = [];
     if (candidates.length) {
-      const picked = await rerunFiles(join(afterDir, opts.sub), files, candidates);
-      for (let i = 1; i <= RERUNS; i++) {
-        opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
-        reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, picked, true));
-        reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, picked, true));
+      const here = join(afterDir, opts.sub);
+      const tracked = files.length ? [] : (await git(["ls-files"], here)).split("\n").filter((f) => f && opts.tests.test(f));
+      const plan = await rerunPlan(here, files, tracked, candidates, opts.template);
+      if (plan.note) notes.push(plan.note);
+      reruns.skip = plan.skip;
+      if (plan.files.length) {
+        for (let i = 1; i <= RERUNS; i++) {
+          opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
+          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, true));
+          const rerunFailures = new Map<string, string>();
+          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, true));
+          reruns.afterFailures!.push(rerunFailures);
+        }
       }
     }
-    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, workflows: await changedWorkflows(root, mergeBase, head) };
+    const workflows = await changedWorkflows(root, mergeBase, head);
+    const configs = await changedConfig(root, mergeBase, head, `${prefix}tesna.yaml`);
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, notes, workflows, configs };
   } finally {
     for (const d of dirs) await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
 }
 
-export const runsTesna = (text: string) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(text);
+const withoutComments = (text: string) => text.replace(/(^|\s)#.*$/gm, "$1");
+
+export const runsTesna = (text: string) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(withoutComments(text));
 
 async function changedWorkflows(root: string, base: string, head: string) {
   const rows = (await git(["diff", "--name-status", "-M", base, head, "--", ".github/workflows"], root)).split("\n").filter(Boolean);
@@ -395,6 +477,15 @@ async function changedWorkflows(root: string, base: string, head: string) {
     if (paths.length && texts.some(runsTesna)) changed.push(paths.at(-1)!);
   }
   return changed;
+}
+
+const CONFIG_KEYS = ["test", "tests", "install"] as const;
+
+async function changedConfig(root: string, base: string, head: string, path: string) {
+  const read = (ref: string) => git(["show", `${ref}:${path}`], root).then(parseYaml, () => ({}) as Config);
+  const [was, now] = await Promise.all([read(base), read(head)]);
+  const keys = CONFIG_KEYS.filter((k) => was[k] !== now[k]);
+  return keys.length ? [{ file: path, keys }] : [];
 }
 
 export function globToRegex(glob: string) {
@@ -447,7 +538,7 @@ export function tally(verdicts: Verdict[]) {
 export const assumedNote = (t: ReturnType<typeof tally>, quote = "") =>
   `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
 
-export const flagsTitle = (flags: Flag[]) => (flags.some((f) => f.kind === "workflow_changed") ? "Changed files worth a look" : "Changed tests worth a look");
+export const flagsTitle = (flags: Flag[]) => (flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look");
 
 export function summaryMarkdown(r: Result) {
   const t = tally(r.verdicts);
@@ -461,22 +552,23 @@ export function summaryMarkdown(r: Result) {
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
     ...(t.assumed ? [assumedNote(t, "`"), ""] : []),
+    ...(r.notes?.length ? [...r.notes, ""] : []),
     ...(r.flags?.length ? [`#### ${flagsTitle(r.flags)}`, "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : []),
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     "",
   ].join("\n");
 }
 
-type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; crashed?: Crash; ignore?: string; ci?: { dep: string; run: string }; node?: number };
+type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; reader?: Reader; retriesOff?: boolean; ignore?: string; ci?: { dep: string; run: string }; node?: number };
 
 const RUNNERS: Runner[] = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, crashed: playwrightCrash, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, reader: playwrightReader, retriesOff: true, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -490,7 +582,7 @@ const RUNNERS: Runner[] = [
     node: 24,
   },
   { word: "cypress", name: "Cypress" },
-  { word: "pytest", name: "pytest", errorIsNoRun: true, crashed: pytestCrash },
+  { word: "pytest", name: "pytest", errorIsNoRun: true, reader: pytestReader },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true },
 ];
@@ -516,7 +608,7 @@ export function rulesFor(command: string): Rules {
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
-    crashed: found.flatMap((r) => (r.crashed ? [r.crashed] : [])),
+    readers: found.flatMap((r) => (r.reader ? [r.reader] : [])),
   };
 }
 

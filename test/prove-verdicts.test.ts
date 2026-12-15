@@ -56,26 +56,43 @@ const REPORTS: Report[] = [
     by: (r) => !r.e2e,
   },
   { said: "threw an error", body: `<error message="o.missing is not a function" type="TypeError"/>`, checked: (r) => Boolean(r.unknown), shows: "failed or errored" },
-  { said: "crashed before its assertion (Playwright 1.66.0, real output)", body: real("playwright-1.66.0-missing_export", "tes-1.c missing export"), checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
-  { said: "crashed in a hook (Playwright 1.66.0, real output)", body: real("playwright-1.66.0-hook", "tes-1.g hook crash"), checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
-  { said: "failed an expect (Playwright 1.66.0, real output)", body: real("playwright-1.66.0-assertion", "tes-1.d assertion"), checked: () => true, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
-  { said: "crashed before its assertion (Playwright 1.58.2, real output)", body: real("playwright-1.58.2-missing_export", "tes-1.c missing export"), checked: (r) => !r.playwright, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
-  { said: "crashed in a hook (Playwright 1.58.2, real output)", body: real("playwright-1.58.2-hook", "tes-1.g hook crash"), checked: (r) => !r.playwright, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
-  { said: "failed an expect (Playwright 1.58.2, real output)", body: real("playwright-1.58.2-assertion", "tes-1.d assertion"), checked: () => true, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
   ...[
-    ["errored in a fixture (pytest 9.2.0, real output)", "pytest-9.2.0-fixture_error", "test_tes_1_g_fixture", false],
-    ["failed with an ImportError inside the test (pytest 9.2.0, real output)", "pytest-9.2.0-import_in_body", "test_tes_1_h_import_in_body", false],
-    ["failed with an AttributeError (pytest 9.2.0, real output)", "pytest-9.2.0-typeerror", "test_tes_1_i_calls_missing_attr", false],
-    ["failed with a KeyError (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_o_key_error", false],
-    ["failed with a NameError (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_p_name_error", false],
-    ["failed an assert (pytest 9.2.0, real output)", "pytest-9.2.0-assertion", "test_tes_1_d_assertion", true],
-    ["failed an assert with a message (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_n_custom_message", true],
-    ["failed an approx comparison (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_q_approx", true],
-    ["raised AssertionError (pytest 9.2.0, real output)", "pytest-9.2.0-raises", "test_tes_1_j_raises_assertion_error_explicit", true],
-    ["failed a unittest assertion (pytest 9.2.0, real output)", "pytest-9.2.0-unittest_style", "test_tes_1_k_assert_equal", true],
-    ["called pytest.fail (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_l_pytest_fail", true],
-    ["did not raise (pytest 9.2.0, real output)", "pytest-9.2.0-extra", "test_tes_1_m_did_not_raise", true],
-  ].map(([said, file, name, check]): Report => ({ said: said as string, body: real(file as string, name as string), checked: (r) => Boolean(check) || !r.pytest, shows: "failed or errored", by: (r) => Boolean(r.pytest) })),
+    ["1.66.0", "missing_export", "tes-1.c missing export", "threw a TypeError in the test body", false],
+    ["1.66.0", "hook", "tes-1.g hook crash", "threw in a hook", false],
+    ["1.66.0", "assertion", "tes-1.d assertion", "failed an expect", true],
+    ["1.66.0", "body", "tes-1.b1 click timeout", "timed out on a click in the test body", true],
+    ["1.66.0", "body", "tes-1.b5 node assert", "failed a node:assert in the test body", true],
+    ["1.66.0", "body", "tes-1.b7 custom matcher", "failed a custom matcher in the test body", true],
+    ["1.66.0", "hooks", "tes-1.h3 beforeEach expect", "failed an expect in a beforeEach hook", false],
+    ["1.66.0", "hooks", "tes-1.f4 fixture test timeout", "ran out of time setting up a fixture", false],
+    ["1.66.0", "other_file", "tes-1.o1 assertion in a fixture in another file", "failed an expect in a fixture in another file", false],
+    ["1.66.0", "other_file", "tes-1.o4 assertion in a fixture below the test line", "failed an expect in a fixture in another file, on a later line than the test", false],
+    ["1.66.0", "other_file", "tes-1.o7 browser launch timeout in the body", "could not launch the browser in the test body", false],
+    ["1.58.2", "missing_export", "tes-1.c missing export", "threw a TypeError in the test body", false],
+    ["1.58.2", "hook", "tes-1.g hook crash", "threw in a hook", false],
+    ["1.58.2", "assertion", "tes-1.d assertion", "failed an expect", true],
+    ["1.58.2", "body", "tes-1.b4 test timeout", "ran out of test time in the test body", true],
+    ["1.58.2", "body", "tes-1.b5 node assert", "failed a node:assert in the test body", true],
+    ["1.58.2", "body", "tes-1.b7 custom matcher", "failed a custom matcher in the test body", true],
+    ["1.58.2", "body", "tes-1.b15 custom message and split over two lines", "failed a custom-message expect split over two lines in the test body", true],
+    ["1.58.2", "hooks", "tes-1.h3 beforeEach expect", "failed an expect in a beforeEach hook", false],
+    ["1.58.2", "hooks", "tes-1.h7 beforeAll click timeout", "timed out on a click in a beforeAll hook", false],
+    ["1.58.2", "other_file", "tes-1.o1 assertion in a fixture in another file", "failed an expect in a fixture in another file", false],
+    ["1.58.2", "other_file", "tes-1.o6 test timeout in a fixture below the test line", "ran out of time setting up a fixture in another file", false],
+    ["1.58.2", "hook_below", "tes-1.h9 beforeEach test timeout declared below the test", "ran out of time in a beforeEach hook written below the test", false],
+  ].map(([version, file, name, said, check]): Report => ({ said: `${said} (Playwright ${version}, real output)`, body: real(`playwright-${version}-${file}`, name as string), checked: () => Boolean(check), shows: "failed or errored", by: (r) => Boolean(r.playwright) })),
+  ...[
+    ["errored in a fixture", "pytest-9.2.0-fixture_error", "test_tes_1_g_fixture", false],
+    ["errored while tearing a fixture down", "pytest-9.2.0-phases", "test_tes_1_p2_teardown_error", false],
+    ["raised in a unittest setUp", "pytest-9.2.0-phases", "test_tes_1_p5_unittest_setup", false],
+    ["raised in a unittest tearDown", "pytest-9.2.0-unit", "test_tes_1_u1_unittest_teardown", false],
+    ["failed with an ImportError inside the test", "pytest-9.2.0-import_in_body", "test_tes_1_h_import_in_body", false],
+    ["failed with a SyntaxError inside the test", "pytest-9.2.0-body", "test_tes_1_b9_syntax_error_in_body", false],
+    ["failed with a KeyError", "pytest-9.2.0-extra", "test_tes_1_o_key_error", true],
+    ["failed with another exception under pytest.raises", "pytest-9.2.0-body", "test_tes_1_b5_raises_other_exception", true],
+    ["failed an assert", "pytest-9.2.0-assertion", "test_tes_1_d_assertion", true],
+    ["called pytest.fail", "pytest-9.2.0-extra", "test_tes_1_l_pytest_fail", true],
+  ].map(([said, file, name, check]): Report => ({ said: `${said} (pytest 9.2.0, real output)`, body: real(file as string, name as string), checked: (r) => Boolean(check) || !r.pytest, shows: "failed or errored", by: (r) => Boolean(r.pytest) })),
   { said: "errored because the app did not answer", body: `<error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/>`, checked: () => false, shows: "failed or errored" },
   {
     said: "failed with <failure type=\"FAILURE\"> saying net::ERR_CONNECTION_REFUSED",
@@ -337,7 +354,10 @@ const STORIES: Record<string, { before: Side; after: Side; guard: boolean; keyle
   "TES-7": [{ before: "failed", after: "passed", guard: false }, { before: "failed", after: "failed", guard: false, assumed: true }],
   "TES-8": [{ before: "failed", after: "passed", guard: false }, { before: "missing", after: "missing", guard: false, keyless: true, assumed: true }],
   "TES-9": everyRerun().map((again) => ({ before: "failed", after: "passed", guard: false, again })),
+  "TES-10": [{ before: "failed", after: "passed", guard: false }],
 };
+
+const SILENT = new Set(["TES-10"]);
 
 const caseKey = (story: string, i: number) => `${story.toLowerCase()}.c${i}`;
 
@@ -398,14 +418,15 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
   delete process.env.NODE_TEST_CONTEXT;
   try {
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
-    await writeFile(join(dir, "tesna.yaml"), "project: TES\ntest: sh run.sh {junit}\n");
-    await writeFile(join(dir, "run.sh"), 'side=before; [ -f after.flag ] && side=after\nn=$(cat "$COUNTS/$side" 2>/dev/null || echo 0)\ncp "report.$side.$n.xml" "$1"\necho $((n+1)) > "$COUNTS/$side"\n');
+    await writeFile(join(dir, "tesna.yaml"), "project: TES\ntest: sh run.sh {junit} {files}\n");
+    await writeFile(join(dir, "run.sh"), 'side=before; [ -f after.flag ] && side=after\nn=$(cat "$COUNTS/$side" 2>/dev/null || echo 0)\necho $((n+1)) > "$COUNTS/$side"\n[ -n "$SILENT" ] && [ "$n" -gt 0 ] && exit 1\ncp "report.$side.$n.xml" "$1"\n');
     for (let n = 0; n <= RERUNS; n++) for (const side of ["before", "after"] as const) await writeFile(join(dir, `report.${side}.${n}.xml`), report(side, n));
     git("init", "-q", "-b", "main");
     git("add", "-A");
     git("commit", "-q", "-m", "start");
     git("checkout", "-q", "-b", "tes-1-verdicts");
     await writeFile(join(dir, "after.flag"), "");
+    await writeFile(join(dir, "verdicts.test.js"), Object.entries(STORIES).flatMap(([story, list]) => list.map((_, i) => `test("${caseKey(story, i)} case ${i}", () => {});\n`)).join(""));
     git("add", "-A");
     git("commit", "-q", "-m", "TES-1");
     process.chdir(dir);
@@ -413,6 +434,7 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
     const modes = Object.keys(STORIES).flatMap((story) => (story === "TES-9" ? [[story, true], [story, false]] : [[story, true]])) as [string, boolean][];
     for (const [story, accepts] of modes) {
       acceptsFlaky = accepts;
+      process.env.SILENT = SILENT.has(story) ? "1" : "";
       for (const name of ["before", "after"]) await rm(join(counts, name), { force: true });
       const sent = uploads.length;
       const { code, out } = await capture(() => run(["prove", story, "--json"]));
@@ -439,6 +461,7 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
         if (r.proof !== expected) wrong.push(`${story}: ${r.key} was uploaded with proof ${r.proof}, its verdict is ${v.verdict}${accepts ? "" : " and the server refused flaky"}`);
         if (v.verdict === "flaky" && (r.status === "passed" || r.proof === "proven" || r.proof === "guard")) wrong.push(`${story}: a flaky test case was uploaded as ${r.status} with proof ${r.proof}`);
       }
+      if (SILENT.has(story) && verdicts.some((v) => v.verdict !== "flaky")) wrong.push(`${story}: every run after the first wrote no report, and the verdicts are ${verdicts.map((v) => v.verdict).join(", ")}, not flaky`);
       STORIES[story].forEach((c, i) => {
         if (!c.again) return;
         const sameBefore = [c.before, ...c.again.before].every((o) => o === c.before);

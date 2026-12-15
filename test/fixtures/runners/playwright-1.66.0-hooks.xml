@@ -1,0 +1,362 @@
+<testsuites id="" name="" tests="15" failures="3" skipped="1" errors="11" time="1.2">
+<testsuite name="after_throw.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.a1 afterEach throw" classname="after_throw.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/after_throw-tes-1-a1-afterEach-throw/error-context.md]]
+]]>
+</system-out>
+<error message="teardown exploded" type="Error">
+<![CDATA[  after_throw.spec.ts:3:1 › tes-1.a1 afterEach throw ───────────────────────────────────────────────
+
+    Error: teardown exploded
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.afterEach(() => { throw new Error("teardown exploded"); });
+        |                              ^
+      3 | test("tes-1.a1 afterEach throw", async () => {});
+      4 |
+        at /work/pw/tests/after_throw.spec.ts:2:30
+
+    Error Context: ../test-results/after_throw-tes-1-a1-afterEach-throw/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="all_click.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0" errors="1">
+<testcase name="tes-1.h7 beforeAll click timeout" classname="all_click.spec.ts" time="0">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/all_click-tes-1-h7-beforeAll-click-timeout/error-context.md]]
+]]>
+</system-out>
+<error message="locator.click: Timeout 400ms exceeded." type="TimeoutError">
+<![CDATA[  all_click.spec.ts:3:1 › tes-1.h7 beforeAll click timeout ─────────────────────────────────────────
+
+    TimeoutError: locator.click: Timeout 400ms exceeded.
+    Call log:
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.beforeAll(async ({ browser }) => { const page = await browser.newPage(); await page.getByRole("button", { name: "Pay" }).click(); });
+        |                                                                                                                               ^
+      3 | test("tes-1.h7 beforeAll click timeout", async () => {});
+      4 |
+        at /work/pw/tests/all_click.spec.ts:2:127
+
+    Error Context: ../test-results/all_click-tes-1-h7-beforeAll-click-timeout/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="all_expect.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="1" skipped="0" time="0" errors="0">
+<testcase name="tes-1.h8 beforeAll expect" classname="all_expect.spec.ts" time="0">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/all_expect-tes-1-h8-beforeAll-expect/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  all_expect.spec.ts:3:1 › tes-1.h8 beforeAll expect ───────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+    > 2 | test.beforeAll(async () => { expect(1).toBe(2); });
+        |                                        ^
+      3 | test("tes-1.h8 beforeAll expect", async () => {});
+      4 |
+        at /work/pw/tests/all_expect.spec.ts:2:40
+
+    Error Context: ../test-results/all_expect-tes-1-h8-beforeAll-expect/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="all_throw.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="2" failures="0" skipped="1" time="0" errors="1">
+<testcase name="tes-1.h6 beforeAll throw" classname="all_throw.spec.ts" time="0">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/all_throw-tes-1-h6-beforeAll-throw/error-context.md]]
+]]>
+</system-out>
+<error message="setup exploded" type="Error">
+<![CDATA[  all_throw.spec.ts:3:1 › tes-1.h6 beforeAll throw ─────────────────────────────────────────────────
+
+    Error: setup exploded
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.beforeAll(() => { throw new Error("setup exploded"); });
+        |                              ^
+      3 | test("tes-1.h6 beforeAll throw", async () => {});
+      4 | test("tes-1.h6b beforeAll throw second", async () => {});
+      5 |
+        at /work/pw/tests/all_throw.spec.ts:2:30
+
+    Error Context: ../test-results/all_throw-tes-1-h6-beforeAll-throw/error-context.md
+]]>
+</error>
+</testcase>
+<testcase name="tes-1.h6b beforeAll throw second" classname="all_throw.spec.ts">
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+<testsuite name="fixture_assert.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.f5 fixture node assert" classname="fixture_assert.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/fixture_assert-tes-1-f5-fixture-node-assert/error-context.md]]
+]]>
+</system-out>
+<error message="Expected values to be strictly equal:" type="AssertionError">
+<![CDATA[  fixture_assert.spec.ts:4:1 › tes-1.f5 fixture node assert ────────────────────────────────────────
+
+    AssertionError: Expected values to be strictly equal:
+
+    1 !== 2
+
+
+      1 | import { test as base } from "@playwright/test";
+      2 | import assert from "node:assert";
+    > 3 | const test = base.extend<{ ready: void }>({ ready: async ({}, use) => { assert.strictEqual(1, 2); await use(); } });
+        |                                                                                ^
+      4 | test("tes-1.f5 fixture node assert", async ({ ready }) => {});
+      5 |
+        at Object.ready (/work/pw/tests/fixture_assert.spec.ts:3:80)
+
+    Error Context: ../test-results/fixture_assert-tes-1-f5-fixture-node-assert/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="fixture_click.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.47" errors="1">
+<testcase name="tes-1.f2 fixture click timeout" classname="fixture_click.spec.ts" time="0.47">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/fixture_click-tes-1-f2-fixture-click-timeout/error-context.md]]
+]]>
+</system-out>
+<error message="locator.click: Timeout 400ms exceeded." type="TimeoutError">
+<![CDATA[  fixture_click.spec.ts:3:1 › tes-1.f2 fixture click timeout ───────────────────────────────────────
+
+    TimeoutError: locator.click: Timeout 400ms exceeded.
+    Call log:
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      1 | import { test as base } from "@playwright/test";
+    > 2 | const test = base.extend<{ login: void }>({ login: async ({ page }, use) => { await page.getByRole("button", { name: "Pay" }).click(); await use(); } });
+        |                                                                                                                               ^
+      3 | test("tes-1.f2 fixture click timeout", async ({ login }) => {});
+      4 |
+        at Object.login (/work/pw/tests/fixture_click.spec.ts:2:127)
+
+    Error Context: ../test-results/fixture_click-tes-1-f2-fixture-click-timeout/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="fixture_expect.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="1" skipped="0" time="0.004" errors="0">
+<testcase name="tes-1.f3 fixture expect" classname="fixture_expect.spec.ts" time="0.004">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/fixture_expect-tes-1-f3-fixture-expect/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  fixture_expect.spec.ts:3:1 › tes-1.f3 fixture expect ─────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test as base, expect } from "@playwright/test";
+    > 2 | const test = base.extend<{ ready: void }>({ ready: async ({}, use) => { expect(1).toBe(2); await use(); } });
+        |                                                                                   ^
+      3 | test("tes-1.f3 fixture expect", async ({ ready }) => {});
+      4 |
+        at Object.ready (/work/pw/tests/fixture_expect.spec.ts:2:83)
+
+    Error Context: ../test-results/fixture_expect-tes-1-f3-fixture-expect/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="fixture_slow.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="1.504" errors="1">
+<testcase name="tes-1.f4 fixture test timeout" classname="fixture_slow.spec.ts" time="1.504">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/fixture_slow-tes-1-f4-fixture-test-timeout/error-context.md]]
+]]>
+</system-out>
+<error message="Test timeout of 1500ms exceeded while setting up &quot;slow&quot;." type="Error">
+<![CDATA[  fixture_slow.spec.ts:3:1 › tes-1.f4 fixture test timeout ─────────────────────────────────────────
+
+    Test timeout of 1500ms exceeded while setting up "slow".
+
+    Error Context: ../test-results/fixture_slow-tes-1-f4-fixture-test-timeout/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="fixture_throw.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.f1 fixture throw" classname="fixture_throw.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/fixture_throw-tes-1-f1-fixture-throw/error-context.md]]
+]]>
+</system-out>
+<error message="setup exploded" type="Error">
+<![CDATA[  fixture_throw.spec.ts:3:1 › tes-1.f1 fixture throw ───────────────────────────────────────────────
+
+    Error: setup exploded
+
+      1 | import { test as base } from "@playwright/test";
+    > 2 | const test = base.extend<{ boom: void }>({ boom: async ({}, use) => { throw new Error("setup exploded"); } });
+        |                                                                             ^
+      3 | test("tes-1.f1 fixture throw", async ({ boom }) => {});
+      4 |
+        at Object.boom (/work/pw/tests/fixture_throw.spec.ts:2:77)
+
+    Error Context: ../test-results/fixture_throw-tes-1-f1-fixture-throw/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="hook_assert.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.h4 beforeEach node assert" classname="hook_assert.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_assert-tes-1-h4-beforeEach-node-assert/error-context.md]]
+]]>
+</system-out>
+<error message="Expected values to be strictly equal:" type="AssertionError">
+<![CDATA[  hook_assert.spec.ts:4:1 › tes-1.h4 beforeEach node assert ────────────────────────────────────────
+
+    AssertionError: Expected values to be strictly equal:
+
+    1 !== 2
+
+
+      1 | import { test } from "@playwright/test";
+      2 | import assert from "node:assert";
+    > 3 | test.beforeEach(async () => { assert.strictEqual(1, 2); });
+        |                                      ^
+      4 | test("tes-1.h4 beforeEach node assert", async () => {});
+      5 |
+        at /work/pw/tests/hook_assert.spec.ts:3:38
+
+    Error Context: ../test-results/hook_assert-tes-1-h4-beforeEach-node-assert/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="hook_click.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.473" errors="1">
+<testcase name="tes-1.h2 beforeEach click timeout" classname="hook_click.spec.ts" time="0.473">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_click-tes-1-h2-beforeEach-click-timeout/error-context.md]]
+]]>
+</system-out>
+<error message="locator.click: Timeout 400ms exceeded." type="TimeoutError">
+<![CDATA[  hook_click.spec.ts:3:1 › tes-1.h2 beforeEach click timeout ───────────────────────────────────────
+
+    TimeoutError: locator.click: Timeout 400ms exceeded.
+    Call log:
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.beforeEach(async ({ page }) => { await page.getByRole("button", { name: "Pay" }).click(); });
+        |                                                                                       ^
+      3 | test("tes-1.h2 beforeEach click timeout", async () => {});
+      4 |
+        at /work/pw/tests/hook_click.spec.ts:2:87
+
+    Error Context: ../test-results/hook_click-tes-1-h2-beforeEach-click-timeout/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="hook_expect.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="1" skipped="0" time="0.004" errors="0">
+<testcase name="tes-1.h3 beforeEach expect" classname="hook_expect.spec.ts" time="0.004">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_expect-tes-1-h3-beforeEach-expect/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  hook_expect.spec.ts:3:1 › tes-1.h3 beforeEach expect ─────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+    > 2 | test.beforeEach(async () => { expect(1).toBe(2); });
+        |                                         ^
+      3 | test("tes-1.h3 beforeEach expect", async () => {});
+      4 |
+        at /work/pw/tests/hook_expect.spec.ts:2:41
+
+    Error Context: ../test-results/hook_expect-tes-1-h3-beforeEach-expect/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="hook_slow.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="1.506" errors="1">
+<testcase name="tes-1.h5 beforeEach test timeout" classname="hook_slow.spec.ts" time="1.506">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_slow-tes-1-h5-beforeEach-test-timeout/error-context.md]]
+]]>
+</system-out>
+<error message="Test timeout of 1500ms exceeded while running &quot;beforeEach&quot; hook." type="Error">
+<![CDATA[  hook_slow.spec.ts:3:1 › tes-1.h5 beforeEach test timeout ─────────────────────────────────────────
+
+    Test timeout of 1500ms exceeded while running "beforeEach" hook.
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.beforeEach(async () => { await new Promise((r) => setTimeout(r, 5000)); });
+        |      ^
+      3 | test("tes-1.h5 beforeEach test timeout", async () => {});
+      4 |
+        at /work/pw/tests/hook_slow.spec.ts:2:6
+
+    Error Context: ../test-results/hook_slow-tes-1-h5-beforeEach-test-timeout/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="hook_throw.spec.ts" timestamp="2026-12-15T13:49:22.041Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.h1 beforeEach throw" classname="hook_throw.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook_throw-tes-1-h1-beforeEach-throw/error-context.md]]
+]]>
+</system-out>
+<error message="setup exploded" type="Error">
+<![CDATA[  hook_throw.spec.ts:3:1 › tes-1.h1 beforeEach throw ───────────────────────────────────────────────
+
+    Error: setup exploded
+
+      1 | import { test } from "@playwright/test";
+    > 2 | test.beforeEach(() => { throw new Error("setup exploded"); });
+        |                               ^
+      3 | test("tes-1.h1 beforeEach throw", async () => {});
+      4 |
+        at /work/pw/tests/hook_throw.spec.ts:2:31
+
+    Error Context: ../test-results/hook_throw-tes-1-h1-beforeEach-throw/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+</testsuites>

@@ -98,33 +98,61 @@ function failureText(body) {
 }
 var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
-var MATCHER = /expect\(.*?\)\.(?:not\.)?\w+/;
-var CODE_FRAME = /^\s*(?:>\s*)?\d+ \|/;
-var EXCEPTION = /^(?!AssertionError\b|Failed\b)(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::\s|$)/;
-var playwrightCrash = ({ type, inner }) => {
-  if (type !== "FAILURE")
-    return false;
-  const lines = inner.split(`
-`).slice(1);
-  const frame = lines.findIndex((l) => CODE_FRAME.test(l) || /^\s+at /.test(l));
-  return !MATCHER.test((frame < 0 ? lines : lines.slice(0, frame)).join(`
-`));
+var TEST_AT = /^(?:\[[^\]]*\] › )*(.+?):(\d+):\d+ › /;
+var STACK_AT = /^\s+at (?:async )?(?:.*? \()?(.+?):(\d+):\d+\)?\s*$/gm;
+var SOURCE_ROW = /^\s*(>)?\s*\d+ \| (.*)$/gm;
+var CHECK_LINE = /^(?:AssertionError\b|TimeoutError: (?!browserType\.)|Test timeout of \d+ms exceeded\.$)/;
+var EXPECT_CALL = /\bexpect(?:\.\w+)*\s*\([\s\S]*\)\s*\.\s*(?:not\s*\.\s*)?\w+\s*\(/;
+var sameFile = (stack, test) => {
+  const [a, b] = [stack, test].map((p) => p.replaceAll("\\", "/"));
+  return a === b || a.endsWith(`/${b}`);
 };
-var pytestCrash = ({ type, message }) => type === "" && EXCEPTION.test(message.split(/\n|&#10;/)[0].trim());
+function statement(inner) {
+  const rows = [...inner.matchAll(SOURCE_ROW)];
+  const at = rows.findIndex((row) => row[1]);
+  if (at < 0)
+    return "";
+  return /^\s*\./.test(rows[at][2]) ? rows.slice(Math.max(0, at - 2), at + 1).map((row) => row[2]).join(`
+`) : rows[at][2];
+}
+var playwrightReader = ({ inner }) => {
+  const lines = inner.trim().split(`
+`);
+  const test = lines[0].match(TEST_AT);
+  if (!test)
+    return;
+  const first = lines.slice(1).map((l) => l.trim()).find(Boolean) ?? "";
+  const raised = [...inner.matchAll(STACK_AT)].at(-1);
+  if (raised && !(sameFile(raised[1], test[1]) && Number(raised[2]) >= Number(test[2])))
+    return "errored";
+  return CHECK_LINE.test(first) || first.startsWith("Error: ") && EXPECT_CALL.test(statement(inner)) ? "failed" : "errored";
+};
+var IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
+var SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
+var FIRST_DEF = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/m;
+var UNITTEST_HOOK = /^(?:setUp|tearDown|asyncSetUp|asyncTearDown)$/;
+var pytestReader = ({ tag, type, message, inner }) => {
+  if (tag !== "failure" || type !== "")
+    return;
+  return IMPORT.test(message.trim()) || SYNTAX.test(message) || UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "failed";
+};
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
   return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`), inner: unescapeXml((m[2] ?? "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")) } : undefined;
 }
 function parseJUnit(xml, failures, rules = { error: "errored" }) {
   const results = new Map;
-  const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
+  const attr = (tag, name) => unescapeXml(tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined) ?? "");
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
     const failure = element(body, "failure");
     const error = element(body, "error");
-    const outcome = failure ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text) || rules.crashed?.some((crashed) => crashed({ type: attr(failure.attrs, "type"), message: attr(failure.attrs, "message"), inner: failure.inner })) ? "errored" : "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const found = failure ?? error;
+    const entry = found && { tag: failure ? "failure" : "error", type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner };
+    const read = () => rules.readers?.map((reader) => reader(entry)).find((o) => o !== undefined);
+    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : read() ?? "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : read() ?? rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
     const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
@@ -167,18 +195,35 @@ function judge(cases, before, after) {
 }
 var RERUNS = 2;
 var worst = (runs) => runs.reduce((a, o) => o === "missing" ? a : worse(a, o), undefined) ?? "missing";
+var failureFor = (v, from) => v.test_key && from.get(v.test_key) || from.get(v.title.trim()) || [...from].find(([name]) => v.test_key && mentions(name, v.test_key))?.[1];
+var rerunSilent = (v) => {
+  if (v.verdict !== "flaky" || !v.runs)
+    return false;
+  const reported = (runs) => runs.filter((o) => o !== "missing");
+  const steady = (runs) => reported(runs).every((o) => o === runs[0]);
+  return steady(v.runs.before) && steady(v.runs.after) && [...v.runs.before, ...v.runs.after].includes("missing");
+};
+function flakyMessage(v, runs, reruns) {
+  const failed = reruns.after.findIndex((m) => ["failed", "errored"].includes(find(m, v) ?? ""));
+  if (failed >= 0) {
+    const text = reruns.afterFailures?.[failed] && failureFor(v, reruns.afterFailures[failed]);
+    return `Run ${failed + 2} of ${RERUNS + 1} with your change failed${text ? `:
+${text}` : "."}`;
+  }
+  return rerunSilent({ ...v, verdict: "flaky", runs }) ? "A run again reported nothing for this test, so it could not be compared with the first." : undefined;
+}
 function settle(verdicts, reruns) {
   if (!reruns.before.length && !reruns.after.length)
     return verdicts;
   return verdicts.map((v) => {
-    if (v.verdict !== "proven")
+    if (v.verdict !== "proven" || reruns.skip?.includes(v.test_key))
       return v;
     const side = (first, more) => [first, ...more.map((m) => find(m, v) ?? "missing")];
     const runs = { before: side(v.before, reruns.before), after: side(v.after, reruns.after) };
     const steady = ([first, ...rest]) => rest.every((o) => o === first);
     if (steady(runs.before) && steady(runs.after))
       return { ...v, runs };
-    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs };
+    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs, message: flakyMessage(v, runs, reruns) };
   });
 }
 function runCounts(v) {
@@ -192,9 +237,7 @@ function withFailures(verdicts, failures, baseFailures = new Map) {
     const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
     if (v.verdict !== "fails" && !erroredBefore)
       return v;
-    const from = erroredBefore ? baseFailures : failures;
-    const key = v.test_key;
-    const text = key && from.get(key) || from.get(v.title.trim()) || [...from].find(([name]) => key && mentions(name, key))?.[1];
+    const text = failureFor(v, erroredBefore ? baseFailures : failures);
     if (erroredBefore)
       return { ...v, message: `Without your change the test errored before it could check anything${text ? `:
 ${text}` : "."}` };
@@ -211,6 +254,8 @@ var LABEL = {
   not_run: "no test ran for it",
   not_automated: "not automated yet"
 };
+var SILENT_LABEL = "not proven: a run again reported nothing for it, so it was not compared";
+var labelOf = (v) => rerunSilent(v) ? SILENT_LABEL : LABEL[v.verdict];
 function storyKeys(text, projectKey) {
   const escaped = projectKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`\\b${escaped}-(\\d+)\\b`, "gi");
@@ -296,11 +341,17 @@ function e2eReport(dir) {
       return;
   }
 }
-async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
+function rerunCommand(template) {
+  if (!runnersIn(template).some((r) => r.retriesOff))
+    return template;
+  return template.replace(/\s--retries(?:=|\s+)\d+/g, "").replace(/(?<![\w-])playwright test(?![\w-])/g, "$& --retries=0");
+}
+async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml"), again = false) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
-  await shell(testCommand(template, files, junit), dir, quiet, {
+  await rm(junit, { force: true });
+  await shell(testCommand(again ? rerunCommand(template) : template, files, junit), dir, quiet, {
     TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
@@ -313,18 +364,31 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
   }
   return new Map;
 }
-async function rerunFiles(dir, files, candidates) {
-  const texts = await Promise.all(files.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
+var once = (subject, plural, why) => `${subject} ran once and ${plural ? "were" : "was"} not run again to check ${plural ? "they are" : "it is"} stable: ${why}.`;
+var NO_FILE = "no test file holding the key or title was found";
+async function rerunPlan(dir, changed, tracked, candidates, template) {
+  const none = (why) => ({ files: [], skip: candidates.map((c) => c.test_key), note: once(`The proven test case${candidates.length > 1 ? "s" : ""}`, candidates.length > 1, why) });
+  if (!template.includes("{files}"))
+    return none("the test command in tesna.yaml has no {files}, so another run would run every test");
+  const pool = changed.length ? changed : tracked;
+  const texts = await Promise.all(pool.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
   const picked = new Set;
+  const lost = [];
   for (const c of candidates) {
     const needles = [c.test_key, c.title.trim()].filter(Boolean).map((n) => n.toLowerCase());
     const found = texts.flatMap((t, i) => needles.some((n) => t.includes(n)) ? [i] : []);
-    if (!found.length)
-      return files;
-    for (const i of found)
-      picked.add(i);
+    if (found.length)
+      found.forEach((i) => picked.add(i));
+    else
+      lost.push(c);
   }
-  return files.filter((_, i) => picked.has(i));
+  if (lost.length && changed.length)
+    return { files: changed, skip: [], note: undefined };
+  if (!picked.size)
+    return none(NO_FILE);
+  const shown = lost.slice(0, 3).map((c) => c.test_key);
+  const names = `${shown.join(", ")}${lost.length > shown.length ? ` and ${lost.length - shown.length} more` : ""}`;
+  return { files: pool.filter((_, i) => picked.has(i)), skip: lost.map((c) => c.test_key), note: lost.length ? once(names, lost.length > 1, NO_FILE) : undefined };
 }
 async function proveCommit(opts) {
   const root = await git(["rev-parse", "--show-toplevel"]);
@@ -361,22 +425,36 @@ async function proveCommit(opts) {
 ${log}`;
     const planned = await opts.cases(refs);
     const candidates = opts.rerun ? judge(planned.cases, before, after).filter((v) => v.verdict === "proven") : [];
-    const reruns = { before: [], after: [] };
+    const reruns = { before: [], after: [], afterFailures: [] };
+    const notes = [];
     if (candidates.length) {
-      const picked = await rerunFiles(join(afterDir, opts.sub), files, candidates);
-      for (let i = 1;i <= RERUNS; i++) {
-        opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
-        reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, picked, true));
-        reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, picked, true));
+      const here = join(afterDir, opts.sub);
+      const tracked = files.length ? [] : (await git(["ls-files"], here)).split(`
+`).filter((f) => f && opts.tests.test(f));
+      const plan = await rerunPlan(here, files, tracked, candidates, opts.template);
+      if (plan.note)
+        notes.push(plan.note);
+      reruns.skip = plan.skip;
+      if (plan.files.length) {
+        for (let i = 1;i <= RERUNS; i++) {
+          opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
+          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, true));
+          const rerunFailures = new Map;
+          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, true));
+          reruns.afterFailures.push(rerunFailures);
+        }
       }
     }
-    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, workflows: await changedWorkflows(root, mergeBase, head) };
+    const workflows = await changedWorkflows(root, mergeBase, head);
+    const configs = await changedConfig(root, mergeBase, head, `${prefix}tesna.yaml`);
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, notes, workflows, configs };
   } finally {
     for (const d of dirs)
       await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
 }
-var runsTesna = (text) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(text);
+var withoutComments = (text) => text.replace(/(^|\s)#.*$/gm, "$1");
+var runsTesna = (text) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(withoutComments(text));
 async function changedWorkflows(root, base, head) {
   const rows = (await git(["diff", "--name-status", "-M", base, head, "--", ".github/workflows"], root)).split(`
 `).filter(Boolean);
@@ -389,6 +467,13 @@ async function changedWorkflows(root, base, head) {
       changed.push(paths.at(-1));
   }
   return changed;
+}
+var CONFIG_KEYS = ["test", "tests", "install"];
+async function changedConfig(root, base, head, path) {
+  const read = (ref) => git(["show", `${ref}:${path}`], root).then(parseYaml, () => ({}));
+  const [was, now] = await Promise.all([read(base), read(head)]);
+  const keys = CONFIG_KEYS.filter((k) => was[k] !== now[k]);
+  return keys.length ? [{ file: path, keys }] : [];
 }
 function globToRegex(glob) {
   const parts = glob.split(/\s+/).filter(Boolean).map((g) => {
@@ -436,7 +521,7 @@ function tally(verdicts) {
   };
 }
 var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
-var flagsTitle = (flags) => flags.some((f) => f.kind === "workflow_changed") ? "Changed files worth a look" : "Changed tests worth a look";
+var flagsTitle = (flags) => flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look";
 function summaryMarkdown(r) {
   const t = tally(r.verdicts);
   const icon = (v) => isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌";
@@ -449,9 +534,10 @@ function summaryMarkdown(r) {
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
     ...t.assumed ? [assumedNote(t, "`"), ""] : [],
+    ...r.notes?.length ? [...r.notes, ""] : [],
     ...r.flags?.length ? [`#### ${flagsTitle(r.flags)}`, "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : [],
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     ""
@@ -462,7 +548,7 @@ var RUNNERS = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, crashed: playwrightCrash, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, reader: playwrightReader, retriesOff: true, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -476,7 +562,7 @@ var RUNNERS = [
     node: 24
   },
   { word: "cypress", name: "Cypress" },
-  { word: "pytest", name: "pytest", errorIsNoRun: true, crashed: pytestCrash },
+  { word: "pytest", name: "pytest", errorIsNoRun: true, reader: pytestReader },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true }
 ];
@@ -494,7 +580,7 @@ function rulesFor(command) {
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
-    crashed: found.flatMap((r) => r.crashed ? [r.crashed] : [])
+    readers: found.flatMap((r) => r.reader ? [r.reader] : [])
   };
 }
 function detectRunner(pkg) {
@@ -1072,6 +1158,8 @@ var ADVICE = {
   not_run: "put the test key in the test's name, or run with --verbose",
   not_automated: "write the test, then run tesna link <TEST_KEY> <file>"
 };
+var SILENT_WORD = "no rerun result";
+var SILENT_ADVICE = "the run wrote no report, so check the test command for a crash, a failing step before the tests or too little memory, then run prove again";
 var STYLE = {
   proven: ["✓", 32],
   guard: ["✓", 32],
@@ -1114,7 +1202,7 @@ var clip = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1)
 function renderReport(r, { color, width }) {
   const paint = (s, code) => color ? `\x1B[${code}m${s}\x1B[0m` : s;
   const t = tally(r.verdicts);
-  const word = (v) => `${WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
+  const word = (v) => `${rerunSilent(v) ? SILENT_WORD : WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
   const wordW = Math.max(...r.verdicts.map((v) => word(v).length));
   const outcome = (v) => v.before && v.after ? runCounts(v) || `${v.before} → ${v.after}` : "";
   const outW = Math.max(...r.verdicts.map((v) => outcome(v).length));
@@ -1147,8 +1235,13 @@ function renderReport(r, { color, width }) {
     lines.push(assumedNote(t));
   if (t.guard)
     lines.push(`${t.guard}.`);
-  if (t.problems.length)
-    lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
+  if (r.notes?.length)
+    lines.push("", ...r.notes);
+  if (t.problems.length) {
+    const silent = r.verdicts.filter(rerunSilent).length;
+    const advice = (p) => p.kind === "flaky" && silent ? [...p.count > silent ? [`  ${p.count - silent} flaky: ${ADVICE.flaky}`] : [], `  ${silent} gave no result when run again: ${SILENT_ADVICE}`] : [`  ${p.text}: ${ADVICE[p.kind]}`];
+    lines.push("", "Next:", ...t.problems.flatMap(advice));
+  }
   return lines.join(`
 `);
 }
@@ -1206,7 +1299,8 @@ function tamperFlags(diff, keys) {
   }
   return flags;
 }
-var workflowFlags = (files) => files.map((file) => ({ kind: "workflow_changed", file, detail: "this workflow runs Tesna and was changed on this branch: read the change before you trust this result" }));
+var workflowFlags = (files) => files.map((file) => ({ kind: "workflow_changed", file, detail: "runs Tesna and changed here: read it before you trust this result" }));
+var configFlags = (changes) => changes.map(({ file, keys }) => ({ kind: "config_changed", file, detail: `${keys.join(", ")} changed here: read it before you trust this result` }));
 
 // src/cli.ts
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
@@ -2157,7 +2251,7 @@ async function proveRun(plan, values, json, live) {
     const rows = reportable.map((v) => ({
       key: v.test_key,
       status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
-      message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}${v.runs ? ` (${runCounts(v)})` : ""}`,
+      message: isOk(v) ? undefined : `tesna prove: ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}`,
       proof: v.verdict,
       fallback: v.after === "passed" ? "no_baseline" : "fails"
     }));
@@ -2175,8 +2269,8 @@ async function proveRun(plan, values, json, live) {
       throw new CliError(`Tesna didn't accept the results: ${body.error ?? res.status}`, EXIT.failed);
     uploaded = body.matched ?? 0;
   }
-  const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows)];
-  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
+  const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows), ...configFlags(proof.configs)];
+  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined, notes: proof.notes.length ? proof.notes : undefined };
   const count = (kind) => verdicts.filter((v) => v.verdict === kind).length;
   if (!local && process.env.GITHUB_STEP_SUMMARY)
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));

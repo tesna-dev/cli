@@ -11,9 +11,9 @@ import { tesnaWorkflow, WORKFLOW, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
-import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
-import { tamperFlags, workflowFlags } from "./tamper.ts";
+import { configFlags, tamperFlags, workflowFlags } from "./tamper.ts";
 
 export const EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 } as const;
 
@@ -936,7 +936,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
     const rows = reportable.map((v) => ({
       key: v.test_key,
       status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
-      message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}${v.runs ? ` (${runCounts(v)})` : ""}`,
+      message: isOk(v) ? undefined : `tesna prove: ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}`,
       proof: v.verdict as string,
       fallback: v.after === "passed" ? "no_baseline" : "fails",
     }));
@@ -955,8 +955,8 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
     uploaded = body.matched ?? 0;
   }
 
-  const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows)];
-  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
+  const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows), ...configFlags(proof.configs)];
+  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined, notes: proof.notes.length ? proof.notes : undefined };
   const count = (kind: string) => verdicts.filter((v) => v.verdict === kind).length;
   if (!local && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (!local && process.env.GITHUB_OUTPUT) {

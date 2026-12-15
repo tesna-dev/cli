@@ -106,6 +106,7 @@ branch added or changed into the base, and runs them in both. Each test case of 
 - **proven**: fails without your change, passes with it
 - **proves nothing**: passes even without your change
 - **flaky**: it gave different results when run again, so it is not proven
+- **no rerun result**: a run again wrote no report for it, so it was not compared and is not proven (`flaky` in `--json`)
 - **fails**: fails on your commit
 - **didn't run**: no test with its key ran
 - **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
@@ -117,9 +118,15 @@ still exits `1` when it is not proven, but the "agreed tests proven" counts leav
 still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
 
-Before it calls a test case proven, `prove` runs that case's test files two more times on each side. A proven row
-shows the counts (`failed 3/3 → passed 3/3`); if any run differs, the row reads `flaky` (`failed 1/3 → passed 3/3`),
-is not proven and makes `prove` exit `1`. `tesna demo` does not run them again.
+Before it calls a test case proven, `prove` runs the test files that hold that case two more times on each side, in
+the same checkouts. It finds them by the test key or title in the files your branch changed or, when the branch changed
+no test file, in every file your `tests:` glob matches. A proven row shows the counts (`failed 3/3 → passed 3/3`). If
+any run differs, the row reads `flaky` (`failed 1/3 → passed 3/3`), shows the failure of the run that failed with your
+change, is not proven and makes `prove` exit `1`. A run that writes no report also counts as a run that differs, and
+its row says that (`no rerun result`) instead of "flaky". `prove` never runs your whole suite again: when no file holding
+the case is found, or the test command has no `{files}`, the case is not run again, its row shows the one run it had,
+and one line says why. On the runs again Playwright's retries are off (`--retries=0`), so a test that only passes on a
+retry is flaky; the run with your config keeps its retries. `tesna demo` does not run them again.
 
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
 may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
@@ -135,15 +142,38 @@ file arguments as patterns, so a test file under a folder such as `app/[id]/` ma
 
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
-commit shows the first lines of its failure message. A test that could not check anything without your change is
-"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test,
-Playwright, pytest or e2e: a thrown error, a failed hook or fixture, an import that did not load and, for
-Playwright and pytest, an exception raised inside the test that is not an assertion. A failed assertion is still a
-failure. With e2e, a step its model could not judge (`ASSERTION_INCONCLUSIVE`, `MODEL_REFUSED` and the like) counts
-the same way. Other runners report a thrown error as a failure, except when it says the app did not answer
-(connection refused). When the branch changes the workflow that runs Tesna, the report adds a note to read that
-change first. The test runner's own output is hidden; add `--verbose`
-to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
+commit shows the first lines of its failure message.
+
+A test that crashed before its body could check anything without your change is "didn't run before", not proven: a
+file that cannot load, a collection or import error, a hook or fixture that errors. That is an error in the report of
+Vitest, Jest, Mocha, node:test, bun test, Playwright, pytest or e2e. A timeout or an assertion inside the test body is
+a failed check, whatever library raised it. With e2e, a step its model could not judge (`ASSERTION_INCONCLUSIVE`,
+`MODEL_REFUSED` and the like) counts as "didn't run before". Other runners report a thrown error as a failure, except
+when it says the app did not answer (connection refused). Playwright and pytest write more detail, and `prove` uses it:
+
+- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. A failure is
+  a failed check, so a `KeyError`, a failed subprocess, bad JSON, a domain error or another exception under
+  `pytest.raises` counts. An import that cannot resolve inside the test (`ImportError`, `ModuleNotFoundError`) and a
+  `SyntaxError` stay "didn't run before". A `unittest` `setUp` or `tearDown` that raises is also written as a failure;
+  it reads "didn't run before" because its traceback starts in it. An `addCleanup` callback that raises cannot be told
+  from the test and counts as a failed check.
+- **Playwright** (1.58 and 1.66): an assertion (`expect`, `node:assert`, chai or a custom matcher), a `TimeoutError`
+  such as a `click`, `fill` or `textContent` that times out, and a test timeout are failed checks when they happen in the
+  test body. A thrown error that is none of those, such as a `TypeError` or a plain `throw new Error(...)`, stays
+  "didn't run before" even in the test body, because it can be a missing import or a broken fixture as well as a failed
+  check: check with an assertion. `prove` reads where an error was raised from the stack in the report. An error,
+  assertion or timeout in a hook or fixture above the test in the same file, or raised by code in another file that the
+  test body did not call (a fixture imported from another file), reads "didn't run before". What the report cannot
+  tell: a hook or fixture written below the test in the same file reads as the test body, so a failed `expect` there
+  is a failed check, and a test whose callback is defined in another file reads as a hook.
+
+Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
+`tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a comment that
+mentions `tesna prove` does not make a workflow a Tesna workflow. Reusable workflows, npm scripts that wrap
+`tesna prove` and composite actions are not covered.
+
+The test runner's own output is hidden; add `--verbose` to stream it for the run with your change. Colour is used only
+on a terminal and never when `NO_COLOR` is set.
 
 `init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
 JUnit report (Jest and Playwright get the report path through their own environment variables, Jest needs the

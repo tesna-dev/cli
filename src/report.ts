@@ -1,4 +1,4 @@
-import { assumedNote, flagsTitle, type Kind, type Result, runCounts, tally, type Verdict } from "./prove.ts";
+import { assumedNote, flagsTitle, type Kind, type Result, rerunSilent, runCounts, tally, type Verdict } from "./prove.ts";
 
 type Out = { isTTY?: boolean; write(text: string): unknown };
 
@@ -21,6 +21,10 @@ const ADVICE: Partial<Record<Kind, string>> = {
   not_run: "put the test key in the test's name, or run with --verbose",
   not_automated: "write the test, then run tesna link <TEST_KEY> <file>",
 };
+
+const SILENT_WORD = "no rerun result";
+
+const SILENT_ADVICE = "the run wrote no report, so check the test command for a crash, a failing step before the tests or too little memory, then run prove again";
 
 const STYLE: Record<Kind, [string, number]> = {
   proven: ["✓", 32],
@@ -65,7 +69,7 @@ const clip = (s: string, width: number) => (s.length > width ? `${s.slice(0, Mat
 export function renderReport(r: Result, { color, width }: { color: boolean; width: number }) {
   const paint = (s: string, code: number) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const t = tally(r.verdicts);
-  const word = (v: Verdict) => `${WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
+  const word = (v: Verdict) => `${rerunSilent(v) ? SILENT_WORD : WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
   const wordW = Math.max(...r.verdicts.map((v) => word(v).length));
   const outcome = (v: Verdict) => (v.before && v.after ? runCounts(v) || `${v.before} → ${v.after}` : "");
   const outW = Math.max(...r.verdicts.map((v) => outcome(v).length));
@@ -92,6 +96,11 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
   lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.problems.length && t.assumed ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
   if (t.assumed) lines.push(assumedNote(t));
   if (t.guard) lines.push(`${t.guard}.`);
-  if (t.problems.length) lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
+  if (r.notes?.length) lines.push("", ...r.notes);
+  if (t.problems.length) {
+    const silent = r.verdicts.filter(rerunSilent).length;
+    const advice = (p: (typeof t.problems)[number]) => (p.kind === "flaky" && silent ? [...(p.count > silent ? [`  ${p.count - silent} flaky: ${ADVICE.flaky}`] : []), `  ${silent} gave no result when run again: ${SILENT_ADVICE}`] : [`  ${p.text}: ${ADVICE[p.kind]}`]);
+    lines.push("", "Next:", ...t.problems.flatMap(advice));
+  }
   return lines.join("\n");
 }

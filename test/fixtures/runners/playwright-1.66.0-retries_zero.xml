@@ -1,0 +1,33 @@
+<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="0.471693">
+<testsuite name="retry.spec.ts" timestamp="2026-12-15T13:55:43.177Z" hostname="" tests="2" failures="1" skipped="0" time="0.006" errors="0">
+<testcase name="tes-1.r1 passes on the second attempt" classname="retry.spec.ts" time="0.003">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/retry-tes-1-r1-passes-on-the-second-attempt/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBeGreaterThan(expected)" type="expect.toBeGreaterThan">
+<![CDATA[  retry.spec.ts:2:1 › tes-1.r1 passes on the second attempt ────────────────────────────────────────
+
+    Error: expect(received).toBeGreaterThan(expected)
+
+    Expected: > 0
+    Received:   0
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | test("tes-1.r1 passes on the second attempt", async () => {
+    > 3 |   expect(test.info().retry).toBeGreaterThan(0);
+        |                             ^
+      4 | });
+      5 | test("tes-1.r2 always passes", async () => {
+      6 |   expect(1).toBe(1);
+        at /work/pwretry166/tests/retry.spec.ts:3:29
+
+    Error Context: ../test-results/retry-tes-1-r1-passes-on-the-second-attempt/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.r2 always passes" classname="retry.spec.ts" time="0.003">
+</testcase>
+</testsuite>
+</testsuites>

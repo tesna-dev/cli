@@ -1,0 +1,384 @@
+<testsuites id="" name="" tests="15" failures="14" skipped="0" errors="0" time="1.2">
+<testsuite name="body.spec.ts" timestamp="2026-12-15T14:12:05.028Z" hostname="" tests="15" failures="14" skipped="0" time="5.037" errors="0">
+<testcase name="tes-1.b1 click timeout" classname="body.spec.ts" time="0.483">
+<failure message="body.spec.ts:15:5 tes-1.b1 click timeout" type="FAILURE">
+<![CDATA[  body.spec.ts:15:5 › tes-1.b1 click timeout ───────────────────────────────────────────────────────
+
+    TimeoutError: locator.click: Timeout 400ms exceeded.
+    Call log:
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      14 |
+      15 | test("tes-1.b1 click timeout", async ({ page }) => {
+    > 16 |   await page.getByRole("button", { name: "Pay" }).click();
+         |                                                   ^
+      17 | });
+      18 | test("tes-1.b2 fill timeout", async ({ page }) => {
+      19 |   await page.getByLabel("Email").fill("a@b.c");
+        at /work/pwold/tests/body.spec.ts:16:51
+
+    Error Context: ../test-results/body-tes-1-b1-click-timeout/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b1-click-timeout/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b2 fill timeout" classname="body.spec.ts" time="0.482">
+<failure message="body.spec.ts:18:5 tes-1.b2 fill timeout" type="FAILURE">
+<![CDATA[  body.spec.ts:18:5 › tes-1.b2 fill timeout ────────────────────────────────────────────────────────
+
+    TimeoutError: locator.fill: Timeout 400ms exceeded.
+    Call log:
+      - waiting for getByLabel('Email')
+
+
+      17 | });
+      18 | test("tes-1.b2 fill timeout", async ({ page }) => {
+    > 19 |   await page.getByLabel("Email").fill("a@b.c");
+         |                                  ^
+      20 | });
+      21 | test("tes-1.b3 textContent timeout", async ({ page }) => {
+      22 |   expect(await page.locator("#total").textContent()).toBe("10");
+        at /work/pwold/tests/body.spec.ts:19:34
+
+    Error Context: ../test-results/body-tes-1-b2-fill-timeout/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b2-fill-timeout/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b3 textContent timeout" classname="body.spec.ts" time="0.485">
+<failure message="body.spec.ts:21:5 tes-1.b3 textContent timeout" type="FAILURE">
+<![CDATA[  body.spec.ts:21:5 › tes-1.b3 textContent timeout ─────────────────────────────────────────────────
+
+    TimeoutError: locator.textContent: Timeout 400ms exceeded.
+    Call log:
+      - waiting for locator('#total')
+
+
+      20 | });
+      21 | test("tes-1.b3 textContent timeout", async ({ page }) => {
+    > 22 |   expect(await page.locator("#total").textContent()).toBe("10");
+         |                                       ^
+      23 | });
+      24 | test("tes-1.b4 test timeout", async () => {
+      25 |   await new Promise((r) => setTimeout(r, 5000));
+        at /work/pwold/tests/body.spec.ts:22:39
+
+    Error Context: ../test-results/body-tes-1-b3-textContent-timeout/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b3-textContent-timeout/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b4 test timeout" classname="body.spec.ts" time="1.54">
+<failure message="body.spec.ts:24:5 tes-1.b4 test timeout" type="FAILURE">
+<![CDATA[  body.spec.ts:24:5 › tes-1.b4 test timeout ────────────────────────────────────────────────────────
+
+    Test timeout of 1500ms exceeded.
+
+    Error Context: ../test-results/body-tes-1-b4-test-timeout/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b4-test-timeout/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b5 node assert" classname="body.spec.ts" time="0.081">
+<failure message="body.spec.ts:27:5 tes-1.b5 node assert" type="FAILURE">
+<![CDATA[  body.spec.ts:27:5 › tes-1.b5 node assert ─────────────────────────────────────────────────────────
+
+    AssertionError: Expected values to be strictly equal:
+
+    1 !== 2
+
+
+      26 | });
+      27 | test("tes-1.b5 node assert", async () => {
+    > 28 |   assert.strictEqual(1, 2);
+         |          ^
+      29 | });
+      30 | test("tes-1.b6 chai", async () => {
+      31 |   chaiExpect(1).to.equal(2);
+        at /work/pwold/tests/body.spec.ts:28:10
+
+    Error Context: ../test-results/body-tes-1-b5-node-assert/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b5-node-assert/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b6 chai" classname="body.spec.ts" time="0.07">
+<failure message="body.spec.ts:30:5 tes-1.b6 chai" type="FAILURE">
+<![CDATA[  body.spec.ts:30:5 › tes-1.b6 chai ────────────────────────────────────────────────────────────────
+
+    AssertionError: expected 1 to equal 2
+
+      29 | });
+      30 | test("tes-1.b6 chai", async () => {
+    > 31 |   chaiExpect(1).to.equal(2);
+         |                    ^
+      32 | });
+      33 | test("tes-1.b7 custom matcher", async () => {
+      34 |   (expect(false) as any).toBeFeature();
+        at /work/pwold/tests/body.spec.ts:31:20
+
+    Error Context: ../test-results/body-tes-1-b6-chai/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b6-chai/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b7 custom matcher" classname="body.spec.ts" time="0.079">
+<failure message="body.spec.ts:33:5 tes-1.b7 custom matcher" type="FAILURE">
+<![CDATA[  body.spec.ts:33:5 › tes-1.b7 custom matcher ──────────────────────────────────────────────────────
+
+    Error: expected the feature to exist
+
+      32 | });
+      33 | test("tes-1.b7 custom matcher", async () => {
+    > 34 |   (expect(false) as any).toBeFeature();
+         |                          ^
+      35 | });
+      36 | test("tes-1.b8 expect locator timeout", async ({ page }) => {
+      37 |   await expect(page.getByRole("button", { name: "Pay" })).toBeVisible({ timeout: 400 });
+        at /work/pwold/tests/body.spec.ts:34:26
+
+    Error Context: ../test-results/body-tes-1-b7-custom-matcher/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b7-custom-matcher/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b8 expect locator timeout" classname="body.spec.ts" time="0.492">
+<failure message="body.spec.ts:36:5 tes-1.b8 expect locator timeout" type="FAILURE">
+<![CDATA[  body.spec.ts:36:5 › tes-1.b8 expect locator timeout ──────────────────────────────────────────────
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('button', { name: 'Pay' })
+    Expected: visible
+    Timeout: 400ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" with timeout 400ms
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      35 | });
+      36 | test("tes-1.b8 expect locator timeout", async ({ page }) => {
+    > 37 |   await expect(page.getByRole("button", { name: "Pay" })).toBeVisible({ timeout: 400 });
+         |                                                           ^
+      38 | });
+      39 | test("tes-1.b9 plain throw", async () => {
+      40 |   throw new Error("feature is missing");
+        at /work/pwold/tests/body.spec.ts:37:59
+
+    Error Context: ../test-results/body-tes-1-b8-expect-locator-timeout/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b8-expect-locator-timeout/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b9 plain throw" classname="body.spec.ts" time="0.074">
+<failure message="body.spec.ts:39:5 tes-1.b9 plain throw" type="FAILURE">
+<![CDATA[  body.spec.ts:39:5 › tes-1.b9 plain throw ─────────────────────────────────────────────────────────
+
+    Error: feature is missing
+
+      38 | });
+      39 | test("tes-1.b9 plain throw", async () => {
+    > 40 |   throw new Error("feature is missing");
+         |         ^
+      41 | });
+      42 | test("tes-1.b10 type error", async () => {
+      43 |   (undefined as any).pay();
+        at /work/pwold/tests/body.spec.ts:40:9
+
+    Error Context: ../test-results/body-tes-1-b9-plain-throw/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b9-plain-throw/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b10 type error" classname="body.spec.ts" time="0.071">
+<failure message="body.spec.ts:42:5 tes-1.b10 type error" type="FAILURE">
+<![CDATA[  body.spec.ts:42:5 › tes-1.b10 type error ─────────────────────────────────────────────────────────
+
+    TypeError: Cannot read properties of undefined (reading 'pay')
+
+      41 | });
+      42 | test("tes-1.b10 type error", async () => {
+    > 43 |   (undefined as any).pay();
+         |                      ^
+      44 | });
+      45 | test("tes-1.b11 expect toBe", async () => {
+      46 |   expect(1).toBe(2);
+        at /work/pwold/tests/body.spec.ts:43:22
+
+    Error Context: ../test-results/body-tes-1-b10-type-error/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b10-type-error/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b11 expect toBe" classname="body.spec.ts" time="0.078">
+<failure message="body.spec.ts:45:5 tes-1.b11 expect toBe" type="FAILURE">
+<![CDATA[  body.spec.ts:45:5 › tes-1.b11 expect toBe ────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      44 | });
+      45 | test("tes-1.b11 expect toBe", async () => {
+    > 46 |   expect(1).toBe(2);
+         |             ^
+      47 | });
+      48 | test("tes-1.b12 passes", async () => {
+      49 |   expect(1).toBe(1);
+        at /work/pwold/tests/body.spec.ts:46:13
+
+    Error Context: ../test-results/body-tes-1-b11-expect-toBe/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b11-expect-toBe/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b12 passes" classname="body.spec.ts" time="0.06">
+</testcase>
+<testcase name="tes-1.b13 expect with a custom message" classname="body.spec.ts" time="0.061">
+<failure message="body.spec.ts:51:5 tes-1.b13 expect with a custom message" type="FAILURE">
+<![CDATA[  body.spec.ts:51:5 › tes-1.b13 expect with a custom message ───────────────────────────────────────
+
+    Error: the total should be 2
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      50 | });
+      51 | test("tes-1.b13 expect with a custom message", async () => {
+    > 52 |   expect(1, "the total should be 2").toBe(2);
+         |                                      ^
+      53 | });
+      54 | test("tes-1.b14 expect split over two lines", async ({ page }) => {
+      55 |   await expect(page.getByRole("button", { name: "Pay" }))
+        at /work/pwold/tests/body.spec.ts:52:38
+
+    Error Context: ../test-results/body-tes-1-b13-expect-with-a-custom-message/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b13-expect-with-a-custom-message/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b14 expect split over two lines" classname="body.spec.ts" time="0.488">
+<failure message="body.spec.ts:54:5 tes-1.b14 expect split over two lines" type="FAILURE">
+<![CDATA[  body.spec.ts:54:5 › tes-1.b14 expect split over two lines ────────────────────────────────────────
+
+    Error: expect(locator).toBeVisible() failed
+
+    Locator: getByRole('button', { name: 'Pay' })
+    Expected: visible
+    Timeout: 400ms
+    Error: element(s) not found
+
+    Call log:
+      - Expect "toBeVisible" with timeout 400ms
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      54 | test("tes-1.b14 expect split over two lines", async ({ page }) => {
+      55 |   await expect(page.getByRole("button", { name: "Pay" }))
+    > 56 |     .toBeVisible({ timeout: 400 });
+         |      ^
+      57 | });
+      58 | test("tes-1.b15 custom message and split over two lines", async ({ page }) => {
+      59 |   await expect(page.getByRole("button", { name: "Pay" }), "the pay button should show")
+        at /work/pwold/tests/body.spec.ts:56:6
+
+    Error Context: ../test-results/body-tes-1-b14-expect-split-over-two-lines/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b14-expect-split-over-two-lines/error-context.md]]
+]]>
+</system-out>
+</testcase>
+<testcase name="tes-1.b15 custom message and split over two lines" classname="body.spec.ts" time="0.493">
+<failure message="body.spec.ts:58:5 tes-1.b15 custom message and split over two lines" type="FAILURE">
+<![CDATA[  body.spec.ts:58:5 › tes-1.b15 custom message and split over two lines ────────────────────────────
+
+    Error: the pay button should show
+
+    expect(locator).toBeVisible() failed
+
+    Locator: getByRole('button', { name: 'Pay' })
+    Expected: visible
+    Timeout: 400ms
+    Error: element(s) not found
+
+    Call log:
+      - the pay button should show with timeout 400ms
+      - waiting for getByRole('button', { name: 'Pay' })
+
+
+      58 | test("tes-1.b15 custom message and split over two lines", async ({ page }) => {
+      59 |   await expect(page.getByRole("button", { name: "Pay" }), "the pay button should show")
+    > 60 |     .toBeVisible({ timeout: 400 });
+         |      ^
+      61 | });
+      62 |
+        at /work/pwold/tests/body.spec.ts:60:6
+
+    Error Context: ../test-results/body-tes-1-b15-custom-message-and-split-over-two-lines/error-context.md
+]]>
+</failure>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/body-tes-1-b15-custom-message-and-split-over-two-lines/error-context.md]]
+]]>
+</system-out>
+</testcase>
+</testsuite>
+</testsuites>

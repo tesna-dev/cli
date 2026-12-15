@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="7" failures="1" skipped="0" tests="9" time="0.025" timestamp="2026-12-15T14:52:24.469445+01:00" hostname=""><testcase classname="test_phases" name="test_tes_1_p1_fixture_error" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup exploded&quot;">@pytest.fixture
+    def boom():
+&gt;       raise RuntimeError("setup exploded")
+E       RuntimeError: setup exploded
+
+test_phases.py:6: RuntimeError</error></testcase><testcase classname="test_phases" name="test_tes_1_p2_teardown_error" time="0.000"><error message="failed on teardown with &quot;RuntimeError: teardown exploded&quot;">@pytest.fixture
+    def teardown_boom():
+        yield 1
+&gt;       raise RuntimeError("teardown exploded")
+E       RuntimeError: teardown exploded
+
+test_phases.py:14: RuntimeError</error></testcase><testcase classname="test_phases.TestSetupMethod" name="test_tes_1_p3_setup_method" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup_method exploded&quot;">self = &lt;test_phases.TestSetupMethod object at 0x10708d310&gt;
+method = &lt;bound method TestSetupMethod.test_tes_1_p3_setup_method of &lt;test_phases.TestSetupMethod object at 0x10708d310&gt;&gt;
+
+    def setup_method(self, method):
+&gt;       raise RuntimeError("setup_method exploded")
+E       RuntimeError: setup_method exploded
+
+test_phases.py:21: RuntimeError</error></testcase><testcase classname="test_phases.TestSetupClass" name="test_tes_1_p4_setup_class" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup_class exploded&quot;">cls = &lt;class 'test_phases.TestSetupClass'&gt;
+
+    @classmethod
+    def setup_class(cls):
+&gt;       raise RuntimeError("setup_class exploded")
+E       RuntimeError: setup_class exploded
+
+test_phases.py:28: RuntimeError</error></testcase><testcase classname="test_phases.UnitSetUp" name="test_tes_1_p5_unittest_setup" time="0.000"><failure message="RuntimeError: setUp exploded">self = &lt;test_phases.UnitSetUp testMethod=test_tes_1_p5_unittest_setup&gt;
+
+    def setUp(self):
+&gt;       raise RuntimeError("setUp exploded")
+E       RuntimeError: setUp exploded
+
+test_phases.py:34: RuntimeError</failure></testcase><testcase classname="test_phases.UnitSetUpClass" name="test_tes_1_p6_unittest_setupclass" time="0.000"><error message="failed on setup with &quot;RuntimeError: setUpClass exploded&quot;">cls = &lt;class 'test_phases.UnitSetUpClass'&gt;
+
+    @classmethod
+    def setUpClass(cls):
+&gt;       raise RuntimeError("setUpClass exploded")
+E       RuntimeError: setUpClass exploded
+
+test_phases.py:41: RuntimeError</error></testcase><testcase classname="test_phases" name="test_tes_1_p7_assertion_in_fixture" time="0.000"><error message="failed on setup with &quot;assert 1 == 2&quot;">@pytest.fixture
+    def assert_fixture():
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+test_phases.py:47: AssertionError</error></testcase><testcase classname="test_phases.TestAssertSetup" name="test_tes_1_p8_assertion_in_setup_method" time="0.000"><error message="failed on setup with &quot;assert 1 == 2&quot;">self = &lt;test_phases.TestAssertSetup object at 0x10708d590&gt;
+method = &lt;bound method TestAssertSetup.test_tes_1_p8_assertion_in_setup_method of &lt;test_phases.TestAssertSetup object at 0x10708d590&gt;&gt;
+
+    def setup_method(self, method):
+&gt;       assert 1 == 2
+E       assert 1 == 2
+
+test_phases.py:54: AssertionError</error></testcase><testcase classname="test_phases" name="test_tes_1_p9_passes" time="0.000" /></testsuite></testsuites>
