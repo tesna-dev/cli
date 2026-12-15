@@ -47,6 +47,9 @@ outputs:
   total:
     description: Test cases that have to be proven (guards are counted apart)
     value: ${{ steps.prove.outputs.total }}
+  assumed:
+    description: Test cases an agent added that nobody has agreed yet (they are also counted in proven and total)
+    value: ${{ steps.prove.outputs.assumed }}
   guards:
     description: Guard test cases that still pass
     value: ${{ steps.prove.outputs.guards }}

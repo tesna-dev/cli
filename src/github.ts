@@ -5,7 +5,8 @@ export const marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 
 export function statusDescription(r: Result) {
   const t = tally(r.verdicts);
-  const text = `${t.proven} of ${t.total} agreed tests proven${t.total && t.proven === t.total ? ": failed before, pass after" : ""}${[...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
+  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && !t.problems.length ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
+  const text = `${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
 

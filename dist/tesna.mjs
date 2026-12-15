@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 // package.json
 var package_default = {
   name: "@tesna-dev/cli",
-  version: "0.8.0",
+  version: "0.8.1",
   description: "Agree on the tests first, then prove each one fails before the change and passes after it",
   license: "MIT",
   type: "module",
@@ -345,28 +345,36 @@ var COUNT = {
 };
 var PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_automated"];
 function tally(verdicts) {
-  const n = (k) => verdicts.filter((v) => v.verdict === k).length;
-  const text = (k) => `${n(k)} ${COUNT[k][n(k) === 1 ? 0 : 1]}`;
+  const agreed = verdicts.filter((v) => !v.assumed);
+  const assumed = verdicts.filter((v) => v.assumed);
+  const n = (list, k) => list.filter((v) => v.verdict === k).length;
+  const text = (k, count) => `${count} ${COUNT[k][count === 1 ? 0 : 1]}`;
   return {
-    proven: n("proven"),
-    total: verdicts.length - n("guard"),
-    guard: n("guard") ? text("guard") : "",
-    problems: PROBLEMS.filter(n).map((kind) => ({ kind, count: n(kind), text: text(kind) }))
+    proven: n(agreed, "proven"),
+    total: agreed.length - n(agreed, "guard"),
+    guard: n(agreed, "guard") ? text("guard", n(agreed, "guard")) : "",
+    problems: PROBLEMS.filter((k) => n(verdicts, k)).map((kind) => ({ kind, count: n(verdicts, kind), text: text(kind, n(verdicts, kind)) })),
+    agreed: agreed.length,
+    assumed: assumed.length,
+    agree: [...new Set(assumed.map((v) => v.story))].map((s) => `tesna agree ${s}`)
   };
 }
+var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
 function summaryMarkdown(r) {
   const t = tally(r.verdicts);
   const icon = (v) => isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌";
   const cell = (s) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const headline = t.total || !t.assumed ? `${t.proven} of ${t.total} ${t.assumed ? "agreed " : ""}test cases proven` : t.agreed ? "No agreed test cases to prove yet" : "No agreed test cases yet";
   return [
-    `### Tesna prove · ${t.proven} of ${t.total} test cases proven${t.guard && ` · ${t.guard}`}`,
+    `### Tesna prove · ${headline}${t.assumed ? ` · ${t.assumed} assumed, not agreed yet${t.problems.map((p) => ` · ${p.text}`).join("")}` : ""}${t.guard && ` · ${t.guard}`}`,
     "",
     `Stories ${r.stories.join(", ")} on commit \`${r.commit.slice(0, 7)}\`. Each test must fail without the change and pass with it.`,
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
+    ...t.assumed ? [assumedNote(t, "`"), ""] : [],
     ...r.flags?.length ? ["#### Changed tests worth a look", "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : [],
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     ""
@@ -517,7 +525,7 @@ async function hook(keys, opts) {
     if (open.length) {
       const list = [...new Set(stories)];
       const reason = [
-        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
+        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} test cases have no passing test yet.`,
         ...open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`),
         ...notes,
         "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
@@ -775,6 +783,9 @@ function keyFix(workspace) {
 async function checks() {
   const out = [];
   const add = (level, text, fix) => out.push({ level, text, fix });
+  const node = process.versions.node;
+  if (Number(node.split(".")[0]) < 20)
+    add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer`, "Install Node 20 or newer");
   let projects;
   let workspace;
   try {
@@ -860,7 +871,15 @@ async function checks() {
   else
     add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI2} init`);
   const settings = root && existsSync3(join5(root, ".claude", "settings.json")) ? await readText(join5(root, ".claude", "settings.json")) ?? "" : "";
-  if (settings.includes("check --hook"))
+  const forms = stopHooks(settings);
+  const form = (f) => forms.filter((h) => h.form === f);
+  if (form("old").length)
+    add("warn", "The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached", `${CLI2} init --hooks replaces it`);
+  if (form("pinned").length)
+    add("warn", "The Claude Code Stop hook names one CLI version, and does nothing when npm's cached package list does not have it", `${CLI2} init --hooks replaces it`);
+  if (form("custom").length)
+    add("warn", "The Claude Code Stop hook is written by hand in an older form, which can wait on npm", `Replace its command with: ${STOP_HOOK}`);
+  if ((form("current").length || form("kept").length) && !form("old").length && !form("pinned").length && !form("custom").length)
     add("ok", "Claude Code Stop hook is installed");
   return out;
 }
@@ -888,7 +907,8 @@ import { readFileSync as readFileSync4 } from "node:fs";
 var marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 function statusDescription(r) {
   const t = tally(r.verdicts);
-  const text = `${t.proven} of ${t.total} agreed tests proven${t.total && t.proven === t.total ? ": failed before, pass after" : ""}${[...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
+  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && !t.problems.length ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
+  const text = `${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
   return text.length > 140 ? `${text.slice(0, 139)}…` : text;
 }
 var commentBody = (r, sub = "") => `${marker(sub)}
@@ -1012,7 +1032,8 @@ var clip = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1)
 function renderReport(r, { color, width }) {
   const paint = (s, code) => color ? `\x1B[${code}m${s}\x1B[0m` : s;
   const t = tally(r.verdicts);
-  const wordW = Math.max(...r.verdicts.map((v) => WORDS[v.verdict].length));
+  const word = (v) => `${WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
+  const wordW = Math.max(...r.verdicts.map((v) => word(v).length));
   const outcome = (v) => v.before && v.after ? `${v.before} → ${v.after}` : "";
   const outW = Math.max(...r.verdicts.map((v) => outcome(v).length));
   const titleW = Math.min(Math.max(12, width - 6 - wordW - (outW ? outW + 2 : 0)), Math.max(...r.verdicts.map((v) => v.title.length)));
@@ -1024,7 +1045,7 @@ function renderReport(r, { color, width }) {
     lines.push("", paint(clip(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
     for (const v of rows) {
       const [glyph, code] = STYLE[v.verdict];
-      lines.push(`  ${paint(`${glyph} ${WORDS[v.verdict].padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}` : ""}`.trimEnd());
+      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}` : ""}`.trimEnd());
       for (const line of (v.message ?? "").split(`
 `).filter(Boolean))
         lines.push(paint(`      ${clip(line, width - 6)}`, 2));
@@ -1035,8 +1056,11 @@ function renderReport(r, { color, width }) {
     for (const f of r.flags)
       lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
   }
-  lines.push("", `${t.proven} of ${t.total} agreed tests proven: failed before your change, pass with it.${t.guard && `
-${t.guard}.`}`);
+  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.problems.length && t.assumed ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
+  if (t.assumed)
+    lines.push(assumedNote(t));
+  if (t.guard)
+    lines.push(`${t.guard}.`);
   if (t.problems.length)
     lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
   return lines.join(`
@@ -1133,7 +1157,7 @@ Commands:
                        cases, or only the numbered ones (tesna agree CHE-12 1 3) or those with the test
                        keys you give (tesna agree CHE-12 che-12.shows-the-balance). A person has to ask
                        for it: agents run it only after the person said so in the conversation
-  check [KEY...]       Fast gate: run the tests changed on this branch (uncommitted ones too) once, here,
+  check [KEY...]       Quick check: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
                        silent unless tests are missing or failing, and never blocks when Tesna is down.
@@ -1290,7 +1314,33 @@ function withAgentsSection(existing) {
 
 ${AGENTS_SECTION}` : AGENTS_SECTION;
 }
-var STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
+var STOP_HOOK = 'npx -y --prefer-offline --no-audit --fetch-retries=0 --fetch-timeout=5000 "@tesna-dev/cli@>=0.5.0" check --hook 2>/dev/null || true';
+var OLD_STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
+var PINNED_STOP_HOOK = /^npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev\/cli@\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? check --hook 2>\/dev\/null \|\| true$/;
+function hookForm(command) {
+  if (command === STOP_HOOK)
+    return "current";
+  if (command === OLD_STOP_HOOK)
+    return "old";
+  if (PINNED_STOP_HOOK.test(command))
+    return "pinned";
+  if (command.includes(STOP_HOOK))
+    return "kept";
+  if (!/check --hook/.test(command) || !/@tesna-dev\/cli|\btesna\b/.test(command))
+    return;
+  return /\bnpx\b/.test(command) && command.includes("@tesna-dev/cli") ? "custom" : "kept";
+}
+function stopHooks(text) {
+  try {
+    const stop = JSON.parse(text).hooks?.Stop;
+    return (Array.isArray(stop) ? stop : []).flatMap((group) => Array.isArray(group?.hooks) ? group.hooks : []).flatMap((h) => {
+      const form = typeof h?.command === "string" ? hookForm(h.command) : undefined;
+      return form ? [{ form, command: h.command }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
 function withStopHook(existing) {
   const unusable = () => new CliError(".claude/settings.json doesn't have the shape Claude Code expects, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
   let settings2 = {};
@@ -1307,11 +1357,48 @@ function withStopHook(existing) {
   if (typeof hooks !== "object" || Array.isArray(hooks) || hooks.Stop !== undefined && !Array.isArray(hooks.Stop))
     throw unusable();
   const stop = hooks.Stop ??= [];
-  if (stop.some((group) => Array.isArray(group?.hooks) && group.hooks.some((h) => h?.command === STOP_HOOK)))
-    return null;
-  stop.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
-  return `${JSON.stringify(settings2, null, 2)}
-`;
+  let found = false;
+  let kept = false;
+  let added = false;
+  let removed = 0;
+  const replaced = [];
+  const custom = [];
+  const groups = stop.filter((group) => {
+    if (!Array.isArray(group?.hooks))
+      return true;
+    const before = group.hooks.length;
+    group.hooks = group.hooks.filter((h) => {
+      const form = typeof h?.command === "string" ? hookForm(h.command) : undefined;
+      if (form === "custom")
+        custom.push(h.command);
+      if (form === "kept")
+        kept = true;
+      if (form !== "current" && form !== "old" && form !== "pinned")
+        return true;
+      if (found) {
+        removed++;
+        return false;
+      }
+      found = true;
+      if (form !== "current") {
+        h.command = STOP_HOOK;
+        replaced.push(form);
+      }
+      return true;
+    });
+    return group.hooks.length > 0 || before === 0;
+  });
+  if (!found && !kept && !custom.length) {
+    groups.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
+    added = true;
+  }
+  hooks.Stop = groups;
+  const changed = added || replaced.length > 0 || removed > 0;
+  const indent = existing.match(/^([ \t]+)\S/m)?.[1].slice(0, 10) ?? 2;
+  const text = changed ? `${JSON.stringify(settings2, null, indent)}${existing.trim() && !existing.endsWith(`
+`) ? "" : `
+`}` : null;
+  return { text, added, replaced, removed, custom, kept: found || kept };
 }
 async function readText(path) {
   try {
@@ -1412,7 +1499,8 @@ async function init(project, json, opts) {
   if (opts.ci && !root)
     throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
   const hookPath = join6(root ?? process.cwd(), ".claude", "settings.json");
-  const hookText = opts.hooks ? withStopHook(await readText(hookPath) ?? "") : null;
+  const hookBefore = await readText(hookPath) ?? "";
+  const hookChange = opts.hooks ? withStopHook(hookBefore) : undefined;
   const { projects, workspace } = await listProjects();
   let created;
   let picked;
@@ -1453,10 +1541,10 @@ test: ${runner.test}
   if (ignored)
     writes.push(ignored);
   let hookFile;
-  if (opts.hooks) {
-    if (hookText)
-      writes.push({ path: hookPath, text: hookText });
-    hookFile = { file: shown(hookPath), added: hookText !== null };
+  if (hookChange) {
+    if (hookChange.text !== null)
+      writes.push({ path: hookPath, text: hookChange.text });
+    hookFile = { file: shown(hookPath), added: hookChange.text !== null, created: hookChange.added, replaced: hookChange.replaced, removed: hookChange.removed, custom: hookChange.custom, kept: hookChange.kept };
   }
   const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
@@ -1468,9 +1556,17 @@ test: ${runner.test}
     ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
   }
   if (!opts.dryRun) {
+    const written = [];
     for (const w of writes) {
-      await mkdir3(dirname4(resolve(w.path)), { recursive: true });
-      await writeFile3(w.path, w.text);
+      try {
+        await mkdir3(dirname4(resolve(w.path)), { recursive: true });
+        await writeFile3(w.path, w.text);
+      } catch (e) {
+        const reason = e instanceof Error ? e.message.split(", ")[0] : String(e);
+        const fix = w.path === hookPath ? `Make it writable and run \`tesna init --hooks\` again, or set the Stop hook's command to: ${STOP_HOOK}` : "Make it writable and run `tesna init` again.";
+        throw new CliError(`Couldn't write ${shown(w.path)} (${reason}). ${written.length ? `Already written: ${written.join(", ")}. ` : ""}${fix}`, EXIT.usage);
+      }
+      written.push(shown(w.path));
     }
     if (process.env.TESNA_URL)
       await saveConfig({ ...await readConfig(), url: (await settings()).url });
@@ -1540,9 +1636,20 @@ function printInit(res) {
     console.log(res.would ? `Would create the project "${res.created}". Nothing was created (--dry-run).` : `Created the project ${res.created} (${res.project}).`);
   console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
-    console.log(res.hooks.added ? `
-${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: before Claude Code stops, it is sent back once if an agreed test case has no passing test. The pull request check is the gate.` : `
-${res.hooks.file} already has the Tesna Stop hook.`);
+    const h = res.hooks;
+    const duplicates = `${h.removed} duplicate Tesna Stop hook${h.removed === 1 ? "" : "s"}`;
+    const message = h.created ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test. The pull request check is the gate.` : h.replaced.length ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm refuses connections, or once the CLI is cached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}` : h.removed ? `${res.would ? "Would remove" : "Removed"} ${duplicates} from ${h.file}; one is left.` : h.kept ? `${h.file} already has the Tesna Stop hook.` : "";
+    if (message)
+      console.log(`
+${message}`);
+    if (h.custom.length) {
+      console.log(`
+${h.file} has a Tesna Stop hook that is written by hand and in an older form, so init left it alone:
+${h.custom.map((c) => `  ${c}`).join(`
+`)}
+It can wait on npm. ${h.kept ? "The file also has another Tesna Stop hook, so delete this one." : `Replace its command with:
+  ${STOP_HOOK}`}`);
+    }
   }
   if (res.ci) {
     console.log(res.ci.added ? `
@@ -1920,7 +2027,7 @@ async function proveWith(keys, values, json, live) {
         if (!res.ok)
           throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
         for (const t of body.test_cases ?? []) {
-          cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
+          cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard, assumed: t.assumed });
         }
       }
       return { stories, cases };
@@ -1982,6 +2089,7 @@ async function proveRun(plan, values, json, live) {
   if (!local && process.env.GITHUB_OUTPUT) {
     await appendFile(process.env.GITHUB_OUTPUT, `proven=${count("proven")}
 total=${verdicts.length - count("guard")}
+assumed=${verdicts.filter((v) => v.assumed).length}
 guards=${count("guard")}
 uploaded=${uploaded ?? 0}
 commit=${commit}

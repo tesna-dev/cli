@@ -28,7 +28,7 @@ npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a revie
 npx @tesna-dev/cli agree         # you agreed the draft in chat: publish it
 npx @tesna-dev/cli agree TES-12 1 3   # you agreed test cases 1 and 3 of a story (or give their test keys)
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
-npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
+npx @tesna-dev/cli check TES-12  # quick check while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 
@@ -110,6 +110,12 @@ branch added or changed into the base, and runs them in both. Each test case of 
 - **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
   after, and counts as OK
 
+A test case an agent added that nobody has agreed yet is **assumed**. `prove` still judges it like any other and
+still exits `1` when it is not proven, but the "agreed tests proven" counts leave it out, the report marks its row
+`(assumed)`, and the summary says how many are assumed and that nobody has agreed them. One that is not proven is
+still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
+Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
+
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
 may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
 `tesna story TES-12` lists the keys. Every test that carries the key counts, and a failing one decides. A key you
@@ -182,7 +188,7 @@ The action fetches the history it needs, proves the stories named in the branch 
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
 to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
 `working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
-have to be proven), `guards`, `uploaded`, `commit`.
+have to be proven), `assumed` (how many of the test cases nobody has agreed yet), `guards`, `uploaded`, `commit`.
 
 On a pull request the action also:
 
@@ -230,17 +236,46 @@ npx skills add tesna-dev/cli
 ```
 
 **The Claude Code plugin.** This repository is also a Claude Code plugin and a one-plugin marketplace. The plugin
-carries the same skill and a `Stop` hook that runs `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`:
+carries the same skill and a `Stop` hook that runs the CLI's `check --hook` from npm:
 
 ```sh
 claude plugin marketplace add tesna-dev/cli
 claude plugin install tesna@tesna
 ```
 
-**`tesna init --hooks`.** For a repository that should always have the gate, whoever has the plugin or not,
+**`tesna init --hooks`.** For a repository that should always have the hook, whoever has the plugin or not,
 `tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the repository (it creates the
 file or merges into it, and does nothing the second time). Commit it so your team gets it. Without `--hooks`, `init`
 never touches that file.
+
+The hook's command asks `npx` for any version from 0.5.0 up, to use what npm has cached before asking npm, to skip npm's
+security audit (a version range makes `npx` run one on every start, and with dropped packets it waits about 75 seconds),
+to stop waiting on a slow answer after 5 seconds, and to stay silent:
+
+```sh
+npx -y --prefer-offline --no-audit --fetch-retries=0 --fetch-timeout=5000 "@tesna-dev/cli@>=0.5.0" check --hook 2>/dev/null || true
+```
+
+It is one fixed string, the same in the plugin, in `init --hooks` and here, with no version number that changes per
+release. The first run on a machine downloads the CLI (about 2 seconds); later runs take about a second plus the time
+your tests take. With the CLI cached, the hook does not wait on npm: if npm refuses connections it runs the cached CLI,
+and with nothing cached it ends in under a second and does nothing. One case is still slow: when packets to npm are
+dropped rather than refused and nothing is cached, `npx` waits about 75 seconds, once per Stop, until a run reaches
+npm.
+
+While the CLI is cached, the hook does not ask npm for a newer release. It moves to a new one after something else
+refreshes npm's package list: any other `npx @tesna-dev/cli ...` run (your agent makes one whenever it runs `check` or
+`prove`), or `npm cache clean --force`. If that cached list has only versions below 0.5.0, the hook does nothing, with
+no message, until another `npx @tesna-dev/cli ...` run refreshes it.
+
+Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest version on every
+run and can wait over a minute and print an error when npm cannot be reached. Run `tesna init --hooks` again to replace
+Tesna's own earlier commands in `.claude/settings.json` with the current one; it rewrites the file as formatted JSON,
+keeps its indentation, and changes no other setting. A Tesna hook you wrote yourself is left alone. When it runs the CLI
+through `npx` (for example `cd app && npx ...`), `init` and `tesna doctor` print the line to replace it with; any other
+form, such as `tesna check --hook` after `npm install -g`, counts as installed. The hook prints nothing when something
+goes wrong, on purpose. If it seems to do nothing, run `npx @tesna-dev/cli doctor`: it checks the Node version (20 or
+newer) and the hook's command.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to
@@ -266,7 +301,7 @@ Copilot CLI documents that it also reads `.claude/settings.json` files in the re
 `Stop` entry there is handled
 ([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)), and Grok Build's
 documentation says the same, but it lists only `PreToolUse` and `UserPromptSubmit` as hooks that can block, so the
-gate does not hold there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
+hook cannot send it back there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
 contract and has not been run inside each of these agents; the skill and `check` work in any agent with a shell.
 
 ## License

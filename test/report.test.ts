@@ -84,6 +84,68 @@ test("a mixed run groups by story, shows the failure and says what to do next, w
   assert.ok(out.split("\n").every((line) => line.length <= 80), out);
 });
 
+test("assumed test cases are marked and left out of the agreed count, and the summary says nobody has agreed them", () => {
+  const assumed = (verdict: Verdict["verdict"], title: string, before: Verdict["before"], after: Verdict["after"]) => v(title, verdict, before, after, { assumed: true });
+  assert.equal(
+    renderReport({ ...proven, verdicts: [...proven.verdicts, assumed("proven", "Covers an empty order", "failed", "passed")] }, { color: false, width: 80 }),
+    [
+      "tesna prove: TES-12 on 49a09f4, base 1620686",
+      "",
+      "TES-12  Pay with a gift card",
+      "  ✓ proven            Covers part of the order  failed → passed",
+      "  ✓ proven            Covers the whole order    failed → passed",
+      "  ✓ proven (assumed)  Covers an empty order     failed → passed",
+      "",
+      "2 of 2 agreed tests proven: failed before your change, pass with it.",
+      "1 test case is assumed: nobody has agreed it yet. Once a person says it is right: tesna agree TES-12",
+    ].join("\n"),
+  );
+  assert.equal(
+    renderReport({ ...proven, stories: ["TES-12", "TES-14"], verdicts: [assumed("proven", "Covers an empty order", "failed", "passed"), assumed("not_automated", "Receipt shows the card", undefined, undefined)].map((x, i) => (i ? { ...x, story: "TES-14" } : x)) }, { color: false, width: 80 }),
+    [
+      "tesna prove: TES-12, TES-14 on 49a09f4, base 1620686",
+      "",
+      "TES-12  Pay with a gift card",
+      "  ✓ proven (assumed)         Covers an empty order   failed → passed",
+      "",
+      "TES-14  Pay with a gift card",
+      "  · not automated (assumed)  Receipt shows the card",
+      "",
+      "No agreed tests to prove yet.",
+      "2 test cases are assumed: nobody has agreed them yet. Once a person says they are right: tesna agree TES-12 or tesna agree TES-14",
+      "",
+      "Next:",
+      "  1 not automated: write the test, then run tesna link <TEST_KEY> <file>",
+    ].join("\n"),
+  );
+});
+
+test("a failing assumed test case is named in the summary with its advice, and the summary does not say the agreed ones are all that matters", () => {
+  const assumed = (verdict: Verdict["verdict"], title: string, before: Verdict["before"], after: Verdict["after"]) => v(title, verdict, before, after, { assumed: true });
+  assert.equal(
+    renderReport({ ...proven, verdicts: [...proven.verdicts, assumed("fails", "Covers an empty order", "failed", "failed")] }, { color: false, width: 100 }),
+    [
+      "tesna prove: TES-12 on 49a09f4, base 1620686",
+      "",
+      "TES-12  Pay with a gift card",
+      "  ✓ proven           Covers part of the order  failed → passed",
+      "  ✓ proven           Covers the whole order    failed → passed",
+      "  ✗ fails (assumed)  Covers an empty order     failed → failed",
+      "",
+      "2 of 2 agreed tests proven.",
+      "1 test case is assumed: nobody has agreed it yet. Once a person says it is right: tesna agree TES-12",
+      "",
+      "Next:",
+      "  1 fails: fix the code, not the test case",
+    ].join("\n"),
+  );
+  const out = renderReport({ ...proven, verdicts: [...proven.verdicts, assumed("proven", "Covers an empty order", "failed", "passed")] }, { color: false, width: 100 });
+  assert.match(out, /2 of 2 agreed tests proven: failed before your change, pass with it\./);
+  assert.doesNotMatch(out, /Next:/);
+  const guard = renderReport({ ...proven, verdicts: [v("Keeps the total", "guard", "passed", "passed"), assumed("proven", "Covers an empty order", "failed", "passed")] }, { color: false, width: 100 });
+  assert.match(guard, /\nNo agreed tests to prove yet\.\n1 test case is assumed: .*\n1 guard still passes\.$/);
+});
+
 test("colour comes only with a terminal and never with NO_COLOR", () => {
   assert.equal(useColor({ isTTY: true, write() {} }, {}), true);
   assert.equal(useColor({ isTTY: false, write() {} }, {}), false);

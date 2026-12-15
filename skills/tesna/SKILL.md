@@ -40,6 +40,9 @@ takes `--json`. Exit codes: 0 ok, 1 failed, 2 wrong usage, 3 Tesna unreachable (
 
 With the Tesna plugin (or `tesna init --hooks`), a Stop hook runs `check --hook` whenever you try to stop. If a
 test case has no passing test, it blocks the stop and names the cases; fix them and run `check` again. The hook
-never blocks twice in a row, in repos without `tesna.yaml`, or when Tesna is unreachable.
+never blocks twice in a row, in repos without `tesna.yaml`, or when Tesna is unreachable. While the CLI is cached it
+does not wait on npm: it runs the cached CLI, and does nothing when npm refuses connections and the CLI was never
+downloaded. If `tesna doctor` says the hook is an older form, `tesna init --hooks` replaces Tesna's own earlier
+commands, and doctor prints the line to use when the hook was wrapped by hand.
 
 Details for every command: `npx @tesna-dev/cli --help`.

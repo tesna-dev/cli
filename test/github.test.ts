@@ -24,6 +24,43 @@ test("the status description says how many agreed tests are proven, in at most 1
   assert.ok(many.length <= 140);
 });
 
+test("the status description counts only agreed tests and says how many are assumed", () => {
+  const assumed = (verdict: Verdict["verdict"]): Verdict => ({ ...v(verdict), assumed: true });
+  assert.equal(statusDescription(result([v("proven"), assumed("proven")])), "1 of 1 agreed tests proven: failed before, pass after · 1 assumed, not agreed yet");
+  assert.equal(statusDescription(result([v("proven"), v("fails"), assumed("fails"), assumed("proven")])), "1 of 2 agreed tests proven · 2 assumed, not agreed yet · 2 fail");
+  assert.equal(statusDescription(result([assumed("proven"), assumed("proven")])), "No agreed tests yet · 2 assumed, not agreed yet");
+  assert.equal(statusDescription(result([v("guard"), assumed("proven")])), "No agreed tests to prove yet · 1 assumed, not agreed yet · 1 guard still passes");
+  assert.equal(statusDescription(result([v("guard"), assumed("fails")])), "No agreed tests to prove yet · 1 assumed, not agreed yet · 1 fails · 1 guard still passes");
+});
+
+test("a failing assumed test case never reads as success in the status", () => {
+  const assumed = (verdict: Verdict["verdict"]): Verdict => ({ ...v(verdict), assumed: true });
+  assert.equal(statusDescription(result([v("proven"), v("proven"), assumed("fails")])), "2 of 2 agreed tests proven · 1 assumed, not agreed yet · 1 fails");
+  assert.equal(statusDescription(result([v("proven"), assumed("proves_nothing"), assumed("not_run")])), "1 of 1 agreed tests proven · 2 assumed, not agreed yet · 1 proves nothing · 1 test didn't run");
+  assert.equal(statusDescription(result([v("proven"), assumed("proven"), assumed("guard")])), "1 of 1 agreed tests proven: failed before, pass after · 2 assumed, not agreed yet");
+});
+
+test("the comment marks assumed test cases and says nobody has agreed them", () => {
+  const assumed = (verdict: Verdict["verdict"], title: string): Verdict => ({ ...v(verdict, title), assumed: true });
+  const body = commentBody(result([v("proven", "Agreed one"), assumed("proven", "Assumed one")]));
+  assert.match(body, /^<!-- tesna-prove -->\n### Tesna prove · 1 of 1 agreed test cases proven · 1 assumed, not agreed yet\n/);
+  assert.match(body, /\| ✅ \| TES-1 \| Agreed one \| proven: fails without the change, passes with it \|\n/);
+  assert.match(body, /\| ✅ \| TES-1 \| Assumed one \| proven: fails without the change, passes with it \(assumed, not agreed yet\) \|\n/);
+  assert.match(body, /\n1 test case is assumed: nobody has agreed it yet\. Once a person says it is right: `tesna agree TES-1`\n/);
+  assert.match(commentBody(result([assumed("proven", "a"), assumed("fails", "b")])), /^<!-- tesna-prove -->\n### Tesna prove · No agreed test cases yet · 2 assumed, not agreed yet · 1 fails\n/);
+  assert.doesNotMatch(commentBody(result([v("proven")])), /assumed/);
+  assert.match(commentBody(result([v("guard"), assumed("proven", "a")])), /^<!-- tesna-prove -->\n### Tesna prove · No agreed test cases to prove yet · 1 assumed, not agreed yet · 1 guard still passes\n/);
+});
+
+test("the comment's headline names what is red when the red test case is assumed, and gives each agree command its own code span", () => {
+  const assumed = (verdict: Verdict["verdict"], title: string, story = "TES-1"): Verdict => ({ ...v(verdict, title), story, assumed: true });
+  const failing = commentBody(result([v("proven", "a"), v("proven", "b"), assumed("fails", "c")]));
+  assert.match(failing, /^<!-- tesna-prove -->\n### Tesna prove · 2 of 2 agreed test cases proven · 1 assumed, not agreed yet · 1 fails\n/);
+  assert.match(commentBody(result([v("proven", "a"), assumed("proven", "b")])), /· 1 assumed, not agreed yet\n/);
+  const two = commentBody({ ...result([assumed("proven", "a"), assumed("fails", "b", "TES-2")]), stories: ["TES-1", "TES-2"] });
+  assert.match(two, /Once a person says they are right: `tesna agree TES-1` or `tesna agree TES-2`\n/);
+});
+
 test("the comment carries the marker, the verdict table, the flags and a link", () => {
   const body = commentBody({ ...result([v("proven")]), flags: [{ kind: "test deleted", file: "a.test.ts", detail: "gone" }] });
   assert.ok(body.startsWith(MARKER));

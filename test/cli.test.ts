@@ -95,6 +95,8 @@ test("--version prints the installed version", async () => {
 
 test("the help text lists every option", async () => {
   const help = await capture(() => run(["--help"]));
+  assert.match(help, /check \[KEY\.\.\.\]\s+Quick check: run the tests changed on this branch/);
+  assert.doesNotMatch(help, /gate/i);
   for (const option of ["--json", "--verbose", "--project", "--base", "--env", "--framework", "--hook", "--hooks", "--help", "--version"]) assert.match(help, new RegExp(option));
 });
 
@@ -315,7 +317,7 @@ test("prove points to init when there is no test command", async () => {
   });
 });
 
-async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>) {
+async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>, assumed: string[] = []) {
   const uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[] = [];
   const server = createServer((req, res) => {
     let sent = "";
@@ -335,7 +337,7 @@ async function provedRepo(fn: (dir: string, uploads: { results: { key: string; s
             { title: "Rejects an expired card", test_key: "tes-1.expired" },
             { title: "Pays in full", test_key: "tes-1.full" },
             { title: "Keeps a zero total", test_key: "tes-1.zero" },
-          ],
+          ].map((t) => (assumed.includes(t.test_key) ? { ...t, assumed: true } : t)),
         }),
       );
     });
@@ -438,7 +440,7 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     process.env.GITHUB_OUTPUT = join(_dir, "outputs.txt");
     try {
       await stderrOf(() => capture(() => run(["prove", "--json"])));
-      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n$/);
+      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nassumed=0\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n$/);
     } finally {
       process.env.TESNA_TOKEN = "tsp_test";
       delete process.env.GITHUB_OUTPUT;
@@ -456,6 +458,54 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
     assert.equal(uploads[0].results[1].message, undefined);
   });
+});
+
+test("prove says which test cases are assumed, counts only the agreed ones, and judges, uploads and exits as before", async () => {
+  const asked = async () => {
+    let code = 0;
+    const out = await capture(async () => (code = await run(["prove"])));
+    const json = JSON.parse(await capture(() => run(["prove", "--json"])));
+    return { code, out, json };
+  };
+  let plain: Awaited<ReturnType<typeof asked>> | undefined;
+  let plainUploads: unknown;
+  await provedRepo(async (_dir, uploads) => {
+    process.env.TESNA_TOKEN = "tsn_test";
+    try {
+      await stderrOf(async () => void (plain = await asked()));
+    } finally {
+      process.env.TESNA_TOKEN = "tsp_test";
+    }
+    plainUploads = uploads[0];
+  });
+  await provedRepo(async (_dir, uploads) => {
+    process.env.TESNA_TOKEN = "tsn_test";
+    const out = await mkdtemp(join(tmpdir(), "tesna-assumed-"));
+    process.env.GITHUB_OUTPUT = join(out, "outputs.txt");
+    process.env.GITHUB_STEP_SUMMARY = join(out, "summary.md");
+    try {
+      let got: Awaited<ReturnType<typeof asked>> | undefined;
+      await stderrOf(async () => void (got = await asked()));
+      assert.equal(got!.code, plain!.code);
+      assert.deepEqual(uploads[0], plainUploads);
+      assert.deepEqual(got!.json.verdicts.map((v: { verdict: string }) => v.verdict), plain!.json.verdicts.map((v: { verdict: string }) => v.verdict));
+      assert.deepEqual(got!.json.verdicts.map((v: { assumed?: boolean }) => v.assumed), [true, undefined, undefined, true, undefined]);
+      assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed → passed/);
+      assert.match(got!.out, /✗ fails \(assumed\) +Pays in full +failed → failed/);
+      assert.match(got!.out, /✓ proven +Rejects an expired card +failed → passed/);
+      assert.match(got!.out, /\n1 of 2 agreed tests proven\.\n2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: tesna agree TES-1\n1 guard still passes\.\n\nNext:\n {2}1 proves nothing: .*\n {2}1 fails: fix the code, not the test case\n/);
+      assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nassumed=2\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n/);
+      const markdown = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
+      assert.match(markdown, /^### Tesna prove · 1 of 2 agreed test cases proven · 2 assumed, not agreed yet · 1 proves nothing · 1 fails · 1 guard still passes\n/);
+      assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(assumed, not agreed yet\) \|/);
+      assert.match(markdown, /2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: `tesna agree TES-1`\n/);
+    } finally {
+      process.env.TESNA_TOKEN = "tsp_test";
+      delete process.env.GITHUB_OUTPUT;
+      delete process.env.GITHUB_STEP_SUMMARY;
+      await rm(out, { recursive: true, force: true });
+    }
+  }, ["tes-1.part", "tes-1.full"]);
 });
 
 const CHAT_DRAFT = {

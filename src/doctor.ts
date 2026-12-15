@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { tesnaWorkflow } from "./ci.ts";
-import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, readText, STORE_SECRET, type Workspace } from "./cli.ts";
+import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, readText, STOP_HOOK, STORE_SECRET, stopHooks, type Workspace } from "./cli.ts";
 import { baseRef, e2eReport, frameworkOf, git } from "./prove.ts";
 
 const exec = promisify(execFile);
@@ -32,6 +32,9 @@ function keyFix(workspace: Workspace | undefined) {
 async function checks(): Promise<Check[]> {
   const out: Check[] = [];
   const add = (level: Check["level"], text: string, fix?: string) => out.push({ level, text, fix });
+
+  const node = process.versions.node;
+  if (Number(node.split(".")[0]) < 20) add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer`, "Install Node 20 or newer");
 
   let projects: { key: string; name: string }[] | undefined;
   let workspace: Workspace | undefined;
@@ -101,7 +104,12 @@ async function checks(): Promise<Check[]> {
   if (/^## Tesna\s*$/m.test(agents)) add("ok", "AGENTS.md tells your agent about Tesna");
   else add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI} init`);
   const settings = root && existsSync(join(root, ".claude", "settings.json")) ? ((await readText(join(root, ".claude", "settings.json"))) ?? "") : "";
-  if (settings.includes("check --hook")) add("ok", "Claude Code Stop hook is installed");
+  const forms = stopHooks(settings);
+  const form = (f: string) => forms.filter((h) => h.form === f);
+  if (form("old").length) add("warn", "The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached", `${CLI} init --hooks replaces it`);
+  if (form("pinned").length) add("warn", "The Claude Code Stop hook names one CLI version, and does nothing when npm's cached package list does not have it", `${CLI} init --hooks replaces it`);
+  if (form("custom").length) add("warn", "The Claude Code Stop hook is written by hand in an older form, which can wait on npm", `Replace its command with: ${STOP_HOOK}`);
+  if ((form("current").length || form("kept").length) && !form("old").length && !form("pinned").length && !form("custom").length) add("ok", "Claude Code Stop hook is installed");
 
   return out;
 }

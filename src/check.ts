@@ -92,7 +92,7 @@ async function hook(keys: string[], opts: { base?: string; project?: string; inp
     if (open.length) {
       const list = [...new Set(stories)];
       const reason = [
-        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
+        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} test cases have no passing test yet.`,
         ...open.map((r) => `- ${describe(r)}: ${LABEL[r.status]}`),
         ...notes,
         "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
