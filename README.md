@@ -305,19 +305,21 @@ work. It does this up to three times per Claude Code session and set of stories,
 reason names each failing or missing test case by key, says which try it is ("This is try 2 of 3."), and says to run
 `check` again. The third reason says plainly that Tesna will let the next stop through, that the pull request check
 still decides, and asks the agent to tell you which agreed test case still has no passing test and why. The pull request check
-is the gate; the hook only asks the agent to look again.
+is the gate; the hook only asks the agent to look again. The hook does not read the conversation. If you told the agent
+to stop or not to write tests, the agent decides: every reason lets it say so and stop.
 
 The count is kept per `session_id` in one small file under `~/.config/tesna/holds/` (or `$XDG_CONFIG_HOME/tesna/holds/`),
 outside your repository, so it is never committed, and two sessions in the same repository count separately. Files not
-touched for 7 days are deleted. A stop with fewer open test cases than any earlier stop in that session starts the
-count again at 1, because the agent made progress; a stop with the same number or more uses up a try. A stop where
-every test case passes forgets the count. Claude Code itself also overrides a Stop hook that blocks eight times in a
+touched for 7 days are deleted. Before the third try, a stop with fewer open test cases than any earlier stop in that
+session starts the count again at 1, because the agent made progress; a stop with the same number or more uses up a try.
+Once the third reason has been given, every later stop in that session is let through, however many test cases are
+still open. A stop where every test case passes forgets the count. If there is no absolute folder to keep the count
+in (`XDG_CONFIG_HOME` is relative, or `HOME` is empty or relative), nothing is written and the hook sends the agent back
+once, as an older version did. Claude Code itself also overrides a Stop hook that blocks eight times in a
 row without a tool call in between ([hooks](https://code.claude.com/docs/en/hooks)); three is below that.
 
 It lets Claude Code stop, without counting a try, when:
 
-- the person's latest typed message tells the agent to stop or not to write tests ("no tests", "do not write any tests",
-  "stop here", "just stop", "that's enough"); the hook reads that message from the session transcript
 - `stop_hook_active` is `true` and the input has no usable `session_id` (or the count cannot be saved), so it never blocks
   twice in a row (an older CLI version sends the agent back once, this way)
 - its input is not a Stop event it knows (no boolean `stop_hook_active`), so an agent with another hook format is

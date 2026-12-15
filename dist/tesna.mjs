@@ -54,15 +54,18 @@ import { tmpdir as tmpdir2 } from "node:os";
 import { dirname as dirname2, join as join3 } from "node:path";
 
 // src/hold.ts
-import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 var TRIES = 3;
 var KEEP_MS = 7 * 24 * 3600 * 1000;
-var TAIL = 1 << 20;
 var SESSION = /^[\w.-]{1,128}$/;
-var STOP_ORDER = /\b(?:no|without|skip)\s+(?:any\s+)?tests?\b|\b(?:do\s*n[o']?t|never)\s+(?:write|add|create)\s+(?:any\s+)?tests?\b|\bstop\s+(?:here|now|working)\b|\bjust\s+stop\b|\bthat'?s\s+enough\b/i;
-var dir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tesna", "holds");
+var dir = () => {
+  const base = process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+  if (!isAbsolute(base))
+    throw new Error("no absolute folder for the hold count");
+  return join(base, "tesna", "holds");
+};
 var fileOf = (session) => join(dir(), `${session}.json`);
 var sessionOf = (value) => typeof value === "string" && SESSION.test(value) ? value : undefined;
 async function load(session) {
@@ -88,10 +91,10 @@ async function save(session, holds) {
 async function take(session, stories, unmet) {
   const holds = await load(session);
   const mine = holds[stories];
+  if (mine && mine.tries >= TRIES)
+    return null;
   if (!mine || !(mine.tries >= 1) || unmet < mine.best)
     holds[stories] = { best: unmet, tries: 1 };
-  else if (mine.tries >= TRIES)
-    return null;
   else
     mine.tries += 1;
   await save(session, holds);
@@ -106,41 +109,6 @@ async function clear(session, stories) {
     await save(session, holds);
   else
     await unlink(fileOf(session)).catch(() => {});
-}
-async function personSaidStop(transcript) {
-  if (typeof transcript !== "string")
-    return false;
-  try {
-    const handle = await open(transcript, "r");
-    let text;
-    try {
-      const { size } = await handle.stat();
-      const length = Math.min(size, TAIL);
-      const buffer = Buffer.alloc(length);
-      await handle.read(buffer, 0, length, size - length);
-      text = buffer.toString("utf8");
-    } finally {
-      await handle.close();
-    }
-    for (const line of text.split(`
-`).reverse()) {
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (entry.type !== "user" || entry.isMeta)
-        continue;
-      const content = entry.message?.content;
-      const said = typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "").join(`
-`) : "";
-      if (!said.trim() || /^\s*(?:Stop hook feedback|<system-reminder)/.test(said))
-        continue;
-      return STOP_ORDER.test(said);
-    }
-  } catch {}
-  return false;
 }
 
 // src/prove.ts
@@ -588,12 +556,12 @@ async function packageDirs() {
   return found.split(`
 `).filter(Boolean).map((f) => join3(root, dirname2(f)));
 }
-function holdReason(list, open2, total, notes, n, of) {
+function holdReason(list, open, total, notes, n, of) {
   const names = list.join(", ");
-  const lines = open2.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`);
+  const lines = open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`);
   if (of > 1 && n >= of)
     return [
-      `Tesna: stopping with ${names} unproven after ${of} ${of === 1 ? "try" : "tries"}. ${open2.length} of ${total} test cases have no passing test yet.`,
+      `Tesna: stopping with ${names} unproven after ${of} ${of === 1 ? "try" : "tries"}. ${open.length} of ${total} test cases have no passing test yet.`,
       ...lines,
       ...notes,
       "This was the last try: Tesna will let your next stop through. The pull request check still decides.",
@@ -602,7 +570,7 @@ function holdReason(list, open2, total, notes, n, of) {
 `);
   const left = of - n;
   return [
-    `Tesna: before you call ${names} done, ${open2.length} of ${total} test cases have no passing test yet.${of > 1 ? ` This is try ${n} of ${of}.` : ""}`,
+    `Tesna: before you call ${names} done, ${open.length} of ${total} test cases have no passing test yet.${of > 1 ? ` This is try ${n} of ${of}.` : ""}`,
     ...lines,
     ...notes,
     `If you only answered a question or are waiting for the user, or the person told you to stop or not to write tests, say so and stop: ${left ? `this check sends you back ${left === 1 ? "one more time" : `${left} more times`} at most` : "this check will not ask again right away"}.`,
@@ -637,19 +605,17 @@ async function hook(keys, opts) {
       if (part.note)
         notes.add(part.note);
     }
-    const open2 = rows.filter((r) => r.status !== "passing");
+    const open = rows.filter((r) => r.status !== "passing");
     const list = [...new Set(stories)];
     const state = [...list].sort().join(",");
-    if (!open2.length) {
+    if (!open.length) {
       if (session && list.length)
         await clear(session, state).catch(() => {});
       return EXIT.ok;
     }
-    if (await personSaidStop(input.transcript_path))
-      return EXIT.ok;
     let n;
     if (session)
-      n = await take(session, state, open2.length).catch(() => {
+      n = await take(session, state, open.length).catch(() => {
         return;
       });
     if (n === null)
@@ -657,7 +623,7 @@ async function hook(keys, opts) {
     if (n === undefined && input.stop_hook_active)
       return EXIT.ok;
     const of = n === undefined ? 1 : TRIES;
-    console.log(JSON.stringify({ decision: "block", reason: holdReason(list, open2, rows.length, notes, n ?? 1, of) }));
+    console.log(JSON.stringify({ decision: "block", reason: holdReason(list, open, rows.length, notes, n ?? 1, of) }));
   } catch {}
   return EXIT.ok;
 }
@@ -667,17 +633,17 @@ async function check(keys, opts) {
   const { stories, rows, note } = await evaluate(keys, opts).catch((e) => {
     throw e instanceof CliError ? e : new CliError(e instanceof Error ? e.message.trim() : String(e), EXIT.usage);
   });
-  const open2 = rows.filter((r) => r.status !== "passing");
-  const ok = !open2.length;
+  const open = rows.filter((r) => r.status !== "passing");
+  const ok = !open.length;
   if (opts.json) {
-    console.log(JSON.stringify({ stories, ok, passing: rows.length - open2.length, total: rows.length, note, cases: rows }, null, 2));
+    console.log(JSON.stringify({ stories, ok, passing: rows.length - open.length, total: rows.length, note, cases: rows }, null, 2));
     return ok ? EXIT.ok : EXIT.failed;
   }
   if (!stories.length) {
     console.log(`No story to check. Pass keys (${CLI} check TES-12), or name the story in the branch or a commit.`);
     return EXIT.ok;
   }
-  for (const r of open2)
+  for (const r of open)
     console.log(`${r.status === "failing" ? "✗" : "·"} ${r.story}  ${r.title}
     ${r.test_key ?? "no test key"}: ${LABEL2[r.status]}`);
   if (note)
@@ -689,7 +655,7 @@ async function check(keys, opts) {
     console.log(`All ${rows.length} test cases of ${list} have a passing test. Before you open a pull request: ${CLI} prove ${list}`);
   else
     console.log(`
-${rows.length - open2.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list}`);
+${rows.length - open.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list}`);
   return ok ? EXIT.ok : EXIT.failed;
 }
 

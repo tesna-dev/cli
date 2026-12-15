@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { CliError, EXIT, findConfig, request } from "./cli.ts";
-import { clear, personSaidStop, sessionOf, take, TRIES } from "./hold.ts";
+import { clear, sessionOf, take, TRIES } from "./hold.ts";
 import { baseRef, type Case, DEFAULT_TESTS, find, git, globToRegex, type Outcome, runTests, storyKeys } from "./prove.ts";
 
 type Status = "passing" | "failing" | "missing";
@@ -120,7 +120,6 @@ async function hook(keys: string[], opts: { base?: string; project?: string; inp
       if (session && list.length) await clear(session, state).catch(() => {});
       return EXIT.ok;
     }
-    if (await personSaidStop(input.transcript_path)) return EXIT.ok;
     let n: number | null | undefined;
     if (session) n = await take(session, state, open.length).catch(() => undefined);
     if (n === null) return EXIT.ok;
