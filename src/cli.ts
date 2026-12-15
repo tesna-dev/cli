@@ -12,6 +12,7 @@ import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { githubToken, keylessSetup, clearPending, BINDING_HEADER, INIT_CI, type Keyless, oidcAvailable, refusalError, repositoryFromRemote, repositoryOk } from "./keyless.ts";
 import { progress, renderReport, useColor } from "./report.ts";
 import { tamperFlags } from "./tamper.ts";
 
@@ -30,13 +31,17 @@ Usage: tesna <command> [options]
 Commands:
   demo [--keep]        Prove a small change in a repository made in a temp folder: no account, no network.
                        Shows what proven, guard and proves nothing look like. --keep leaves the folder
-  init [--hooks] [--ci] [--name <text>]
+  init [--hooks] [--ci] [--repository <owner/name>] [--name <text>]
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
                        to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
                        .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
-                       also add a GitHub Actions workflow that runs prove on every pull request. With
-                       --dry-run, list what it would write and write nothing
+                       also add a GitHub Actions workflow that runs prove on every pull request: it asks
+                       Tesna to trust this repository (a workspace owner or admin approves the link it
+                       prints), so the workflow needs no CI key and no secret. If that isn't possible,
+                       it says why and uses a CI key. Without a terminal or with --json it prints the
+                       link and stops; run it again after approving. With --dry-run, list what it
+                       would write and write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
                        agent files. Says what to fix for each problem
   login [token]        Sign in through your browser (or save an agent token you already have)
@@ -72,13 +77,16 @@ Options:
   --hook               Run check as an agent Stop hook (see check)
   --hooks              With init, add the Stop hook to .claude/settings.json
   --ci                 With init, add .github/workflows/tesna.yml
+  --repository <name>  With init --ci, the GitHub repository to trust, owner/name (default: the origin remote)
   --dry-run            With init, list the files it would write and write nothing
   --keep               With demo, keep the temp repository and print where it is
   --help               Show help
   --version            Show the installed version
 
 Environment:
-  TESNA_TOKEN          Agent token; overrides the saved one (use it in CI)
+  TESNA_TOKEN          Agent token; overrides the saved one. In CI a CI key (tsn_) wins; without one a
+                       GitHub Actions job sends its own identity token (keyless CI)
+  TESNA_BINDING        The one-time binding code init --ci wrote to the workflow (keyless CI)
   TESNA_URL            Tesna address (default ${DEFAULT_URL})
 
 Exit codes: 0 ok, 1 failed, 2 wrong usage, 3 Tesna unreachable`;
@@ -137,16 +145,30 @@ export async function settings() {
 
 export async function request(path: string, init: RequestInit = {}) {
   const { token, url } = await settings();
-  if (!token) throw new CliError(`Not signed in. Run \`tesna init\`, or set TESNA_TOKEN.\nTo see a proof without an account: ${DEMO}`, EXIT.usage);
+  const keyless = !token && oidcAvailable();
+  if (!token && !keyless) {
+    throw new CliError(
+      process.env.GITHUB_ACTIONS === "true"
+        ? `This job has no credentials for Tesna. Add \`permissions: id-token: write\` to the job and run \`${INIT_CI}\` to trust this repository, or set the TESNA_TOKEN secret. Pull requests from forks get no GitHub identity token, so Tesna prove can't run on them.`
+        : `Not signed in. Run \`tesna init\`, or set TESNA_TOKEN.\nTo see a proof without an account: ${DEMO}`,
+      EXIT.usage,
+    );
+  }
+  const bearer = token ?? (await githubToken(url));
+  const binding = keyless ? process.env.TESNA_BINDING?.trim() : undefined;
   let res: Response;
   try {
     res = await fetch(`${url}${path}`, {
       ...init,
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...init.headers },
+      headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", ...(binding && { [BINDING_HEADER]: binding }), ...init.headers },
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
     throw new CliError(`Can't reach Tesna at ${url}. Keep working; try again later.`, EXIT.unreachable);
+  }
+  if (keyless && [401, 403, 429, 503].includes(res.status)) {
+    const refused = refusalError(res.status, (await res.clone().json().catch(() => ({}))) as { error?: string; code?: string });
+    if (refused) throw refused;
   }
   if (res.status === 401) {
     throw new CliError(
@@ -381,7 +403,7 @@ async function findRunner() {
   }
 }
 
-async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean; name?: string }) {
+async function init(project: string | undefined, json: boolean, opts: { hooks: boolean; ci: boolean; dryRun: boolean; name?: string; repository?: string }) {
   if (!(await settings()).token) await login(undefined);
   const here = await readText("tesna.yaml");
   const above = here === null ? await findConfig() : undefined;
@@ -393,6 +415,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   const wanted = project ?? config.project;
   const root = gitRoot();
   if (opts.ci && !root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
+  if (opts.repository !== undefined && !repositoryOk(opts.repository)) throw new CliError("--repository must be the full name of a GitHub repository, like acme/shop.", EXIT.usage);
   const hookPath = join(root ?? process.cwd(), ".claude", "settings.json");
   const hookBefore = (await readText(hookPath)) ?? "";
   const hookChange = opts.hooks ? withStopHook(hookBefore) : undefined;
@@ -432,11 +455,41 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   }
   const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
-  let ci: { file: string; added: boolean; inTheWay?: boolean } | undefined;
+  let ci: CiResult | undefined;
+  let keyless: Keyless | undefined;
   if (opts.ci && root) {
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
-    if (path) writes.push({ path: join(root, path), text: workflow(root, sub, test ?? "") });
-    ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
+    if (path && !opts.dryRun) {
+      const repository = opts.repository?.trim() ?? repositoryFromRemote(gitOut(["remote", "get-url", "origin"]));
+      keyless = await keylessSetup({
+        url: (await settings()).url,
+        project: picked.key,
+        repository,
+        admin: workspace?.role === undefined ? undefined : workspace.role === "owner" || workspace.role === "admin",
+        interactive: !json && Boolean(process.stdin.isTTY) && !process.env.CI,
+        remote: !opts.repository,
+        say: (text) => process.stderr.write(text),
+        open: openBrowser,
+      });
+    }
+    const unfinished = keyless?.mode === "waiting" || keyless?.mode === "blocked";
+    if (path && !unfinished) writes.push({ path: join(root, path), text: workflow(root, sub, test ?? "", keyless?.mode === "keyless" ? { binding: keyless.binding } : undefined) });
+    ci = {
+      file: existingWorkflow ?? path ?? WORKFLOW,
+      added: Boolean(path) && !unfinished,
+      inTheWay: !existingWorkflow && !path,
+      ...(keyless && {
+        mode: keyless.mode,
+        repository: keyless.repository,
+        project: keyless.mode === "key" ? undefined : keyless.mode === "blocked" ? undefined : keyless.project,
+        binding: keyless.mode === "keyless" ? (keyless.binding ? "written" : "not needed") : undefined,
+        reason: keyless.mode === "key" ? keyless.reason : undefined,
+        approval_url: keyless.mode === "waiting" ? keyless.approvalUrl : undefined,
+        timed_out: keyless.mode === "waiting" ? keyless.timedOut : undefined,
+        message: keyless.mode === "blocked" ? keyless.message : undefined,
+        next: unfinished ? `${INIT_CI}${opts.repository ? ` --repository ${opts.repository}` : ""}` : undefined,
+      }),
+    };
   }
   if (!opts.dryRun) {
     const written: string[] = [];
@@ -452,6 +505,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
       written.push(shown(w.path));
     }
     if (process.env.TESNA_URL) await saveConfig({ ...(await readConfig()), url: (await settings()).url });
+    if (keyless?.mode === "keyless" && ci?.added) await clearPending();
   }
   const names = writes.map((w) => shown(w.path));
   return {
@@ -473,6 +527,21 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     needs: runner?.needs,
   };
 }
+
+type CiResult = {
+  file: string;
+  added: boolean;
+  inTheWay?: boolean;
+  mode?: Keyless["mode"];
+  repository?: string;
+  project?: string;
+  binding?: "written" | "not needed";
+  reason?: string;
+  approval_url?: string;
+  timed_out?: boolean;
+  message?: string;
+  next?: string;
+};
 
 async function firstProject(name: string | undefined, json: boolean, dryRun: boolean) {
   const folder = repoName();
@@ -531,18 +600,7 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
       );
     }
   }
-  if (res.ci) {
-    console.log(
-      res.ci.added
-        ? `\n${res.would ? "Would add" : "Added"} ${res.ci.file}: it runs tesna prove on every pull request. It needs a CI key:\n` +
-            (res.keyLink
-              ? `  Create the CI key: ${res.keyLink}\n  ${STORE_SECRET}`
-              : `  1. Create one in Tesna under Settings > API keys (${res.url})\n  2. ${STORE_SECRET}`)
-        : res.ci.inTheWay
-          ? `\n${res.ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).`
-          : `\n${res.ci.file} already runs tesna prove.`,
-    );
-  }
+  if (res.ci) printCi(res.ci, res);
   if (res.runner) console.log(`\nFound ${res.runner}. tesna prove will run:\n  ${res.test}\nChange the test line in tesna.yaml if your tests run another way.`);
   if (res.needs) console.log(`${res.runner} needs ${res.needs} to write its report: npm install -D ${res.needs}`);
   if (!res.test) console.log(`\nNo test runner found. Before tesna prove, add your test command to tesna.yaml, e.g.\n${TEST_EXAMPLES}`);
@@ -560,6 +618,34 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
     "\nNext: tell your coding agent what to build. It drafts the stories and test cases in Tesna and gives you a link to approve them.\n" +
       "See what's ready to build with `tesna todo`.",
   );
+}
+
+function printCi(ci: CiResult, res: { would?: string[]; keyLink?: string; url: string }) {
+  const would = Boolean(res.would);
+  const keyText = res.keyLink
+    ? `  Create the CI key: ${res.keyLink}\n  ${STORE_SECRET}`
+    : `  1. Create one in Tesna under Settings > API keys (${res.url})\n  2. ${STORE_SECRET}`;
+  if (!ci.added && ci.inTheWay) {
+    console.log(`\n${ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).`);
+  } else if (ci.mode === "waiting") {
+    console.log(
+      `\nNot finished: ${ci.timed_out ? "nobody approved the request in time" : "Tesna is waiting for a workspace owner or admin to approve it"}. Approving lets GitHub Actions runs in ${ci.repository} send proof to project ${ci.project} with no CI key.\n  Approve: ${ci.approval_url}\nThen run this again to write ${ci.file}:\n  ${ci.next}`,
+    );
+  } else if (ci.mode === "blocked") {
+    console.log(`\nNot finished: ${ci.message}`);
+  } else if (!ci.added) {
+    console.log(`\n${ci.file} already runs tesna prove.`);
+  } else if (ci.mode === "keyless") {
+    console.log(
+      `\nAdded ${ci.file}: it runs tesna prove on every pull request.\nTrusted ${ci.repository} to send proof to project ${ci.project}. No key or secret needed: GitHub vouches for each run.` +
+        (ci.binding === "written" ? `\nThe workflow holds a one-time binding code that ties it to ${ci.repository} on its first run. Commit the file as it is.` : "") +
+        "\nPull requests from forks get no GitHub identity token, so Tesna prove can't run on them.\nNext: commit the workflow, push a branch and open a pull request.",
+    );
+  } else if (would) {
+    console.log(`\nWould add ${ci.file}: it runs tesna prove on every pull request. Without --dry-run, init first asks Tesna to trust this repository, so no CI key is needed when that works.`);
+  } else {
+    console.log(`\n${ci.reason ? `${ci.reason}\n` : ""}Added ${ci.file}: it runs tesna prove on every pull request. It needs a CI key:\n${keyText}`);
+  }
 }
 
 function gitOut(args: string[]) {
@@ -666,6 +752,7 @@ export async function run(argv: string[]): Promise<number> {
       hooks: { type: "boolean" },
       ci: { type: "boolean" },
       "dry-run": { type: "boolean" },
+      repository: { type: "string" },
       keep: { type: "boolean" },
       name: { type: "string" },
       spec: { type: "string" },
@@ -687,7 +774,8 @@ export async function run(argv: string[]): Promise<number> {
     return command || values.help ? EXIT.ok : EXIT.usage;
   }
 
-  if ((values.ci || values["dry-run"]) && command !== "init") throw new CliError("--ci and --dry-run only work with init.", EXIT.usage);
+  if ((values.ci || values["dry-run"] || values.repository !== undefined) && command !== "init") throw new CliError("--ci, --repository and --dry-run only work with init.", EXIT.usage);
+  if (values.repository !== undefined && !values.ci) throw new CliError("--repository only works with init --ci.", EXIT.usage);
 
   switch (command) {
     case "login": {
@@ -697,9 +785,9 @@ export async function run(argv: string[]): Promise<number> {
     }
     case "init": {
       const dryRun = Boolean(values["dry-run"]);
-      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun, name: values.name });
+      const res = await init(values.project, json, { hooks: Boolean(values.hooks), ci: Boolean(values.ci), dryRun, name: values.name, repository: values.repository });
       out(res, () => printInit(res));
-      return EXIT.ok;
+      return res.ci?.mode === "waiting" || res.ci?.mode === "blocked" ? EXIT.failed : EXIT.ok;
     }
     case "doctor":
       return doctor(json);
@@ -927,7 +1015,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
   const token = local ? undefined : (await settings()).token;
   const commit = (!local && prHeadSha()) || proof.head;
   let uploaded: number | undefined;
-  if (token?.startsWith("tsn_") && reportable.length) {
+  if ((token?.startsWith("tsn_") || (!local && !token && oidcAvailable())) && reportable.length) {
     say("Sending the results to Tesna");
     const env = values.env ?? config.env ?? "Web";
     const query = new URLSearchParams({ project, env, sha: commit });

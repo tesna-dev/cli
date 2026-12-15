@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -252,6 +252,7 @@ test("doctor says what is set up and what to fix", async () => {
         "fail: Jest needs jest-junit to write its report",
         "warn: No base branch found (origin/main, origin/master, main, master)",
         "ok: CI: .github/workflows/tesna.yml runs tesna prove",
+        "ok: CI uses a CI key (the TESNA_TOKEN secret)",
         "ok: AGENTS.md tells your agent about Tesna",
         "ok: Claude Code Stop hook is installed",
       ]);
@@ -317,12 +318,16 @@ test("prove points to init when there is no test command", async () => {
   });
 });
 
+const proveRequests: { method?: string; url?: string; headers: IncomingHttpHeaders }[] = [];
+
 async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>, assumed: string[] = []) {
   const uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[] = [];
+  proveRequests.length = 0;
   const server = createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
+      proveRequests.push({ method: req.method, url: req.url, headers: req.headers });
       res.writeHead(200, { "content-type": "application/json" });
       if (req.method === "POST") {
         uploads.push(JSON.parse(sent));
@@ -458,6 +463,49 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
     assert.equal(uploads[0].results[4].message, "tesna prove: proves nothing: passes even without the change");
     assert.equal(uploads[0].results[1].message, undefined);
   });
+});
+
+test("in a keyless CI job, prove sends GitHub's token with the binding code on every request and uploads the same results", async () => {
+  const asked: { audience: string | null; authorization: string | undefined }[] = [];
+  const github = createServer((req, res) => {
+    asked.push({ audience: new URL(req.url ?? "", "http://x").searchParams.get("audience"), authorization: req.headers.authorization });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ value: "eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln" }));
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  try {
+    await provedRepo(async (_dir, uploads) => {
+      delete process.env.TESNA_TOKEN;
+      Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${(github.address() as AddressInfo).port}/token?api-version=2.0`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA" });
+      let out = "";
+      try {
+        await stderrOf(async () => void (out = await capture(() => run(["prove"]))));
+      } finally {
+        for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
+        process.env.TESNA_TOKEN = "tsp_test";
+      }
+      assert.deepEqual(
+        uploads[0].results.map((r) => [r.key, r.status, r.proof]),
+        [
+          ["tes-1.part", "passed", "proven"],
+          ["tes-1.decimals", "passed", "guard"],
+          ["tes-1.expired", "passed", "proven"],
+          ["tes-1.full", "failed", "fails"],
+          ["tes-1.zero", "skipped", "proves_nothing"],
+        ],
+      );
+      assert.ok(proveRequests.length >= 2);
+      for (const sent of proveRequests) {
+        assert.equal(sent.headers.authorization, "Bearer eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln", sent.url);
+        assert.equal(sent.headers["x-tesna-binding"], "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA", sent.url);
+      }
+      assert.equal(asked.length, proveRequests.length);
+      assert.ok(asked.every((a) => a.audience === process.env.TESNA_URL && a.authorization === "Bearer request-secret"));
+      assert.match(out, /Uploaded 5 results for [0-9a-f]{7}\./);
+      assert.doesNotMatch(out, /eyJhbGci|request-secret|Zm9vYmFy/);
+    });
+  } finally {
+    github.close();
+  }
 });
 
 test("prove says which test cases are assumed, counts only the agreed ones, and judges, uploads and exits as before", async () => {

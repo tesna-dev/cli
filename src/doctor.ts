@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
-import { tesnaWorkflow } from "./ci.ts";
+import { ciMode, tesnaWorkflow } from "./ci.ts";
 import { ciKeyLink, CliError, EXIT, findConfig, gitRoot, listProjects, readText, STOP_HOOK, STORE_SECRET, stopHooks, type Workspace } from "./cli.ts";
 import { baseRef, e2eReport, frameworkOf, git } from "./prove.ts";
 
@@ -29,8 +29,11 @@ function keyFix(workspace: Workspace | undefined) {
     : "If it isn't an organization or environment secret either: create a CI key in Tesna (Settings > API keys), then gh secret set TESNA_TOKEN";
 }
 
-async function checks(): Promise<Check[]> {
+type CiState = { workflow: string; mode: "keyless" | "key" | "none" };
+
+async function checks(): Promise<{ out: Check[]; ci?: CiState }> {
   const out: Check[] = [];
+  let ci: CiState | undefined;
   const add = (level: Check["level"], text: string, fix?: string) => out.push({ level, text, fix });
 
   const node = process.versions.node;
@@ -94,9 +97,23 @@ async function checks(): Promise<Check[]> {
     if (!workflow) add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI} init --ci${dir === process.cwd() ? "" : `, from ${relative(process.cwd(), dir) || "."}`}`);
     else {
       add("ok", `CI: ${workflow} runs tesna prove`);
-      const secret = await secretIsSet(root);
-      if (secret === false) add("warn", "No TESNA_TOKEN among the repository's secrets", keyFix(workspace));
-      else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
+      const mode = ciMode((await readText(join(root, workflow))) ?? "");
+      ci = { workflow, mode: mode.key ? "key" : mode.idToken ? "keyless" : "none" };
+      if (mode.key) {
+        add("ok", mode.idToken ? "CI uses a CI key (the TESNA_TOKEN secret), which wins over the GitHub identity token the job could also send" : "CI uses a CI key (the TESNA_TOKEN secret)");
+        const secret = await secretIsSet(root);
+        if (secret === false) add("warn", "No TESNA_TOKEN among the repository's secrets", keyFix(workspace));
+        else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
+      } else if (mode.idToken) {
+        add("ok", "CI is keyless: GitHub vouches for each run, so there is no CI key and no secret");
+        if (!mode.binding) add("warn", "The workflow has no binding code. Without one, a repository that Tesna hasn't bound yet is refused on its first run", `If runs are refused as not trusted, delete ${workflow} and run ${CLI} init --ci again`);
+      } else {
+        add(
+          "warn",
+          mode.binding ? "The workflow has a binding code but its job lacks `permissions: id-token: write`, so GitHub gives the run no identity token" : "The workflow sends no TESNA_TOKEN and its job lacks `permissions: id-token: write`, so its upload has no credentials",
+          `Add id-token: write to the job's permissions${mode.binding ? "" : `, or give the Tesna step token: \${{ secrets.TESNA_TOKEN }}. To trust the repository: ${CLI} init --ci`}`,
+        );
+      }
     }
   }
 
@@ -111,13 +128,13 @@ async function checks(): Promise<Check[]> {
   if (form("custom").length) add("warn", "The Claude Code Stop hook is written by hand in an older form, which can wait on npm", `Replace its command with: ${STOP_HOOK}`);
   if ((form("current").length || form("kept").length) && !form("old").length && !form("pinned").length && !form("custom").length) add("ok", "Claude Code Stop hook is installed");
 
-  return out;
+  return { out, ci };
 }
 
 export async function doctor(json: boolean) {
-  const all = await checks();
+  const { out: all, ci } = await checks();
   const ok = all.every((c) => c.level !== "fail");
-  if (json) console.log(JSON.stringify({ ok, checks: all }, null, 2));
+  if (json) console.log(JSON.stringify({ ok, ci, checks: all }, null, 2));
   else {
     const glyph = { ok: "✓", warn: "!", fail: "✗" } as const;
     for (const c of all) {

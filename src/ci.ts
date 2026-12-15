@@ -92,7 +92,7 @@ export function workflowPath(root: string, sub: string) {
   return names.find((name) => !existsSync(join(root, name)));
 }
 
-export function workflow(root: string, sub: string, test: string) {
+export function workflow(root: string, sub: string, test: string, keyless?: { binding?: string }) {
   const dirs = [...new Set(["", sub])];
   const locked = dirs.filter((d) => manager(root, d)?.lock);
   const workspaces = /"workspaces"\s*:/.test(read(join(root, "package.json"))) || existsSync(join(root, "pnpm-workspace.yaml"));
@@ -112,15 +112,26 @@ export function workflow(root: string, sub: string, test: string) {
     "      contents: read",
     "      statuses: write",
     "      pull-requests: write",
+    ...(keyless ? ["      id-token: write"] : []),
     "    steps:",
     "      - uses: actions/checkout@v4",
     ...(installs.length ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...setup] : []),
     ...installs.flatMap((i) => [`      - run: ${i.pm.install}`, ...inDir(i.dir)]),
     ...steps.flatMap((step) => [`      - run: ${step}`, ...inDir(sub)]),
     "      - uses: tesna-dev/cli@v0",
-    "        with:",
-    "          token: ${{ secrets.TESNA_TOKEN }}",
+    ...(keyless ? [] : ["        with:", "          token: ${{ secrets.TESNA_TOKEN }}"]),
+    ...(keyless && (keyless.binding || sub) ? ["        with:"] : []),
+    ...(keyless?.binding ? [`          binding: ${JSON.stringify(keyless.binding)}`] : []),
     ...inDir(sub, "          "),
     "",
   ].join("\n");
+}
+
+export function ciMode(text: string) {
+  const code = text.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
+  return {
+    idToken: /^\s*id-token:\s*write\b/m.test(code),
+    binding: /^\s*binding:\s*\S/m.test(code) || /TESNA_BINDING|X-Tesna-Binding/i.test(code),
+    key: /^\s*token:\s*\S/m.test(code) || /TESNA_TOKEN/.test(code),
+  };
 }
