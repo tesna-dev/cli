@@ -138,7 +138,7 @@ type Upload = { results: { key: string; status: string; message?: string; proof?
 
 async function rerunRepo(
   fn: (dir: string, uploads: Upload[], log: () => Promise<string[]>) => Promise<void>,
-  options: { reject?: (body: string) => { status: number; error: string } | undefined; flaky?: boolean; workflow?: boolean | "removed" } = {},
+  options: { reject?: (body: string) => { status: number; error: string } | undefined; flaky?: boolean; workflow?: boolean | "removed"; baseTests?: boolean } = {},
 ) {
   const uploads: Upload[] = [];
   const server = createServer((req, res) => {
@@ -187,15 +187,11 @@ async function rerunRepo(
       await writeFile(join(dir, ".github", "workflows", "tesna.yml"), "name: Tesna prove\non: pull_request\njobs:\n  prove:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: tesna-dev/cli@v0\n");
       await writeFile(join(dir, ".github", "workflows", "ci.yml"), "name: CI\non: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n");
     }
-    git("init", "-q", "-b", "main");
-    git("add", "-A");
-    git("commit", "-q", "-m", "start");
-    git("checkout", "-q", "-b", "tes-1-discounts");
-    await writeFile(join(dir, "lib.js"), "export const rate = () => 10;\n");
-    await writeFile(join(dir, "guard.test.js"), `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("tes-1.plain no code, same price", () => assert.equal(1, 1));\n`);
-    await writeFile(
-      join(dir, "discount.test.js"),
-      `import { test } from "node:test";
+    const writeTests = async () => {
+      await writeFile(join(dir, "guard.test.js"), `import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("tes-1.plain no code, same price", () => assert.equal(1, 1));\n`);
+      await writeFile(
+        join(dir, "discount.test.js"),
+        `import { test } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { rate } from "./lib.js";
@@ -206,7 +202,15 @@ test("tes-1.expired expired codes are rejected", () => {
   ${options.flaky === false ? "assert.equal(rate(), 10);" : "assert.ok(seen > 0);"}
 });
 `,
-    );
+      );
+    };
+    if (options.baseTests) await writeTests();
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "start");
+    git("checkout", "-q", "-b", "tes-1-discounts");
+    await writeFile(join(dir, "lib.js"), "export const rate = () => 10;\n");
+    if (!options.baseTests) await writeTests();
     if (options.workflow) {
       const step = options.workflow === "removed" ? "" : "      - run: echo skipped\n      - uses: tesna-dev/cli@v0\n";
       await writeFile(join(dir, ".github", "workflows", "tesna.yml"), `name: Tesna prove\non: pull_request\njobs:\n  prove:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n${step}`);
@@ -273,6 +277,23 @@ test("prove reruns the test files the first run used, two more times per side, a
     );
     assert.equal(uploads[0].results[1].message, "tesna prove: flaky: it gave different results when run again, so it is not proven (failed 1/3 → passed 3/3)");
   });
+});
+
+test("when the branch changed no test file, prove reruns only the files that hold a case it is about to prove, never a guard's", async () => {
+  await rerunRepo(
+    async (_dir, uploads, log) => {
+      const { code } = await ran(["prove"]);
+      assert.equal(code, EXIT.failed);
+      const lines = await log();
+      assert.equal(lines.length, 2 * RERUNS);
+      for (const line of lines) assert.equal(line, "discount.test.js");
+      assert.deepEqual(
+        uploads[0].results.map((r) => [r.key, r.status]),
+        [["tes-1.save", "passed"], ["tes-1.expired", "skipped"], ["tes-1.plain", "passed"]],
+      );
+    },
+    { baseTests: true },
+  );
 });
 
 test("prove --json adds runs to the cases it reran and nothing to the others", async () => {

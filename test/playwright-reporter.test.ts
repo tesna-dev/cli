@@ -53,6 +53,12 @@ async function recorded(raws: Raw[], env = true) {
   }
 }
 
+test("the reporter counts a test whose report has no step for the hooks before the body as one that did not run", async () => {
+  const error = { message: "boom", stack: "boom\n at x" };
+  const facts = await recorded([{ project: "", file: "a.spec.ts", titlePath: ["", "", "a.spec.ts", "t"], steps: [], errors: [error] }]);
+  assert.deepEqual(Object.values(facts), [[[false, true]]]);
+});
+
 for (const version of ["1.58.2", "1.66.0"]) {
   const raws: Raw[] = JSON.parse(readFileSync(new URL(`./fixtures/runners/playwright-${version}-raw.json`, import.meta.url), "utf8"));
 

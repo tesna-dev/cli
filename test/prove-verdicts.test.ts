@@ -260,7 +260,7 @@ test(`a Playwright test that failed or errored is a failed check only when Playw
       }
     }
   }
-  assert.deepEqual(bad.slice(0, 10), []);
+  assert.equal(bad.length, 0, `${bad.length} counterexamples, the first ones:\n${bad.slice(0, 10).join("\n")}`);
 });
 
 test("a Playwright test that failed or errored is never a failed check when Tesna has no facts for it, whatever the test command says", () => {
@@ -272,7 +272,7 @@ test("a Playwright test that failed or errored is never a failed check when Tesn
       for (const [name, outcome] of results) if (outcome === "failed") bad.push(`${group} ${name} with ${runner.name}`);
     }
   }
-  assert.deepEqual(bad.slice(0, 10), []);
+  assert.equal(bad.length, 0, `${bad.length} counterexamples, the first ones:\n${bad.slice(0, 10).join("\n")}`);
 });
 
 test("a test case without a test key is never proven or OK, whatever the runs report", () => {
