@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -420,83 +421,327 @@ test("init adds the Stop hook only with --hooks, creating the file or merging in
 });
 
 const OLD_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
+const PINNED_HOOK = "npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@0.8.1 check --hook 2>/dev/null || true";
+const NPM_ENV = { npm_config_update_notifier: "false", npm_config_audit: "false", npm_config_fund: "false" };
+const stopCommands = (text: string, event = "Stop") => JSON.parse(text)?.hooks?.[event]?.flatMap((g: { hooks?: { command: string }[] }) => (g.hooks ?? []).map((h) => h.command));
 
-test("init --hooks replaces Tesna's old hook command once, touches no other hook, and doctor says when the old command is still there", async () => {
-  const { server } = await fakeTesna();
-  try {
-    await inRepo({ "package.json": "{}" }, async (dir) => {
-      const file = join(dir, ".claude", "settings.json");
-      await mkdir(join(dir, ".claude"));
-      const other = { type: "command", command: "echo hi", timeout: 5 };
-      const lookalike = { type: "command", command: `${OLD_HOOK} && echo mine` };
-      await writeFile(
-        file,
-        JSON.stringify({
-          permissions: { allow: ["Bash(ls)"] },
-          hooks: { Stop: [{ hooks: [other, { type: "command", command: OLD_HOOK, timeout: 300 }, lookalike] }, { matcher: "x", hooks: [{ type: "command", command: "echo bye" }] }], PreToolUse: [{ hooks: [{ type: "command", command: OLD_HOOK }] }] },
-        }),
-      );
-      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      assert.match(await capture(() => run(["doctor"])), /! The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached\n {4}npx @tesna-dev\/cli init --hooks replaces it and changes nothing else in the file/);
-
-      const out = await capture(() => run(["init", "--hooks"]));
-      assert.match(out, /Updated the Tesna Stop hook in \.claude\/settings\.json\. It no longer waits on npm when npm can't be reached\. Nothing else in the file changed\./);
-      const updated = JSON.parse(await readFile(file, "utf8"));
-      assert.deepEqual(updated.hooks.Stop, [
-        { hooks: [other, { type: "command", command: STOP_HOOK, timeout: 300 }, lookalike] },
-        { matcher: "x", hooks: [{ type: "command", command: "echo bye" }] },
-      ]);
-      assert.deepEqual(updated.hooks.PreToolUse, [{ hooks: [{ type: "command", command: OLD_HOOK }] }]);
-      assert.deepEqual(updated.permissions, { allow: ["Bash(ls)"] });
-      assert.equal(JSON.stringify(updated).split(STOP_HOOK).length - 1, 1);
-
-      const text = await readFile(file, "utf8");
-      assert.match(await capture(() => run(["init", "--hooks"])), /already has the Tesna Stop hook/);
-      assert.equal(await readFile(file, "utf8"), text);
-      assert.match(await capture(() => run(["doctor"])), /✓ Claude Code Stop hook is installed/);
-      assert.doesNotMatch(await capture(() => run(["doctor"])), /old command/);
-    });
-  } finally {
-    server.close();
-  }
-});
-
-test("withStopHook keeps one Tesna hook when the file holds several, and moves an older pinned version to this one", () => {
-  const older = STOP_HOOK.replace(/@\d+\.\d+\.\d+ /, "@0.8.1 ").replace("cli@0.8.1", "cli@0.7.0");
-  const file = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: OLD_HOOK }] }, { hooks: [{ type: "command", command: older }, { type: "command", command: "echo hi" }, { type: "command", command: STOP_HOOK }] }] } });
-  const out = JSON.parse(withStopHook(file) ?? "");
-  const commands = out.hooks.Stop.flatMap((g: { hooks: { command: string }[] }) => g.hooks.map((h) => h.command));
-  assert.deepEqual(commands, [STOP_HOOK, "echo hi"]);
-  assert.equal(withStopHook(JSON.stringify(out)), null);
-});
-
-test("the Stop hook command pins this version, is the same in the plugin, and tells npx not to wait for npm", async () => {
+test("the Stop hook command is one fixed string with a version range, the same in the plugin and the README", async () => {
   const pkg = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const plugin = JSON.parse(await readFile(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8"));
   const hooks = JSON.parse(await readFile(new URL("../hooks/hooks.json", import.meta.url), "utf8"));
   assert.equal(plugin.version, pkg.version);
-  assert.equal(STOP_HOOK, `npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@${pkg.version} check --hook 2>/dev/null || true`);
+  assert.equal(STOP_HOOK, 'npx -y --prefer-offline --no-audit --fetch-retries=0 --fetch-timeout=5000 "@tesna-dev/cli@>=0.5.0" check --hook 2>/dev/null || true');
+  assert.ok(!STOP_HOOK.includes(pkg.version), "the command names no version that changes per release");
   assert.deepEqual(hooks.hooks.Stop[0].hooks, [{ type: "command", command: STOP_HOOK, timeout: 300 }]);
   const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
   assert.ok(readme.includes(STOP_HOOK), "the README shows the same command");
+  const skill = await readFile(new URL("../skills/tesna/SKILL.md", import.meta.url), "utf8");
+  for (const text of [readme, skill]) for (const [line] of text.matchAll(/npx -y [^\n`]*check --hook[^\n`]*/g)) assert.ok([STOP_HOOK, OLD_HOOK].includes(line), `an unknown hook command in the docs: ${line}`);
 });
 
-function runShell(command: string, ms: number) {
+async function fakeRegistry() {
+  const base = await mkdtemp(join(tmpdir(), "tesna-registry-"));
+  const packs = new Map<string, { file: Buffer; integrity: string; shasum: string }>();
+  for (const version of ["0.8.0", "0.8.1"]) {
+    const src = join(base, `src-${version}`);
+    await mkdir(src);
+    await writeFile(join(src, "package.json"), JSON.stringify({ name: "@tesna-dev/cli", version, bin: { tesna: "bin.mjs" } }));
+    await writeFile(join(src, "bin.mjs"), `#!/usr/bin/env node\nconsole.log(JSON.stringify({ decision: "block", reason: "cli ${version}" }));\n`);
+    const name = execFileSync("npm", ["pack", "--silent", "--pack-destination", base], { cwd: src, encoding: "utf8", env: { ...process.env, ...NPM_ENV } }).trim();
+    const file = await readFile(join(base, name));
+    packs.set(version, { file, integrity: `sha512-${createHash("sha512").update(file).digest("base64")}`, shasum: createHash("sha1").update(file).digest("hex") });
+  }
+  let listed = ["0.8.0"];
+  let url = "";
+  let audits = 0;
+  const server = createServer((req, res) => {
+    const path = decodeURIComponent(req.url ?? "");
+    if (path.includes("/-/npm/v1/security/")) {
+      audits++;
+      return;
+    }
+    const tarball = path.match(/\/cli-(\d+\.\d+\.\d+)\.tgz$/);
+    if (tarball && packs.has(tarball[1])) return res.end(packs.get(tarball[1])!.file);
+    if (path !== "/@tesna-dev/cli") return res.writeHead(404).end("{}");
+    const versions = Object.fromEntries(listed.map((v) => [v, { name: "@tesna-dev/cli", version: v, bin: { tesna: "bin.mjs" }, dist: { tarball: `${url}/cli-${v}.tgz`, integrity: packs.get(v)!.integrity, shasum: packs.get(v)!.shasum } }]));
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ name: "@tesna-dev/cli", "dist-tags": { latest: listed.at(-1) }, versions }));
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return {
+    url,
+    list: (versions: string[]) => void (listed = versions),
+    audits: () => audits,
+    stop: () => new Promise((r) => server.close(r)),
+    done: async () => {
+      server.close();
+      server.closeAllConnections();
+      await rm(base, { recursive: true, force: true });
+    },
+  };
+}
+
+function shell(command: string, env: Record<string, string>, ms = 60_000) {
   return new Promise<{ code: number | null; stdout: string; stderr: string; seconds: number }>((resolve) => {
     const started = Date.now();
-    const cache = join(tmpdir(), `tesna-npm-${process.pid}-${started}`);
-    const child = execFile("sh", ["-c", command], { cwd: tmpdir(), timeout: ms, env: { ...process.env, npm_config_cache: cache, npm_config_registry: "http://127.0.0.1:9", npm_config_update_notifier: "false" } }, (error, stdout, stderr) => {
-      void rm(cache, { recursive: true, force: true });
+    const child = execFile("sh", ["-c", command], { cwd: tmpdir(), timeout: ms, env: { ...process.env, ...NPM_ENV, ...env } }, (error, stdout, stderr) => {
       resolve({ code: error ? ((error as { code?: number }).code ?? null) : 0, stdout, stderr, seconds: (Date.now() - started) / 1000 });
     });
     child.stdin?.end('{"hook_event_name":"Stop","stop_hook_active":false}');
   });
 }
 
+test("the Stop hook command keeps working when npm's cached package list does not have the newest version, and runs the cached CLI with npm down", async () => {
+  const registry = await fakeRegistry();
+  const cache = await mkdtemp(join(tmpdir(), "tesna-npm-cache-"));
+  const env = { npm_config_cache: cache, npm_config_registry: registry.url };
+  try {
+    const first = await shell(STOP_HOOK, env);
+    assert.deepEqual({ code: first.code, stderr: first.stderr }, { code: 0, stderr: "" });
+    assert.match(first.stdout, /"decision":"block".*cli 0\.8\.0/);
+
+    registry.list(["0.8.0", "0.8.1"]);
+    const second = await shell(STOP_HOOK, env);
+    assert.deepEqual({ code: second.code, stderr: second.stderr }, { code: 0, stderr: "" });
+    assert.match(second.stdout, /"decision":"block"/, "the hook did nothing: npm never asked for the list again");
+
+    await registry.stop();
+    const down = await shell(STOP_HOOK, env);
+    assert.deepEqual({ code: down.code, stderr: down.stderr }, { code: 0, stderr: "" });
+    assert.match(down.stdout, /"decision":"block"/);
+    assert.ok(down.seconds < 10, `took ${down.seconds} seconds`);
+  } finally {
+    await registry.done();
+    await rm(cache, { recursive: true, force: true });
+  }
+});
+
+test("the Stop hook command never waits on npm's security audit, which a range makes npx run on every start", async () => {
+  const registry = await fakeRegistry();
+  const cache = await mkdtemp(join(tmpdir(), "tesna-npm-cache-"));
+  const env = { npm_config_cache: cache, npm_config_registry: registry.url, npm_config_audit: "true" };
+  try {
+    for (const run of ["cold", "warm"]) {
+      const out = await shell(STOP_HOOK, env, 15_000);
+      assert.match(out.stdout, /"decision":"block"/, `${run}: the hook was still waiting for the audit after ${out.seconds} seconds`);
+      assert.ok(out.seconds < 3, `${run}: took ${out.seconds} seconds`);
+    }
+    assert.equal(registry.audits(), 0);
+  } finally {
+    await registry.done();
+    await rm(cache, { recursive: true, force: true });
+  }
+});
+
+test("with nothing cached and npm reachable, the Stop hook command fetches the newest version", async () => {
+  const registry = await fakeRegistry();
+  const cache = await mkdtemp(join(tmpdir(), "tesna-npm-cache-"));
+  try {
+    registry.list(["0.8.0", "0.8.1"]);
+    const out = await shell(STOP_HOOK, { npm_config_cache: cache, npm_config_registry: registry.url });
+    assert.match(out.stdout, /cli 0\.8\.1/);
+  } finally {
+    await registry.done();
+    await rm(cache, { recursive: true, force: true });
+  }
+});
+
+test("a command pinned to one version stays silent when npm's cached list lacks it, which is why the hook names a range", async () => {
+  const registry = await fakeRegistry();
+  const cache = await mkdtemp(join(tmpdir(), "tesna-npm-cache-"));
+  const env = { npm_config_cache: cache, npm_config_registry: registry.url };
+  try {
+    const at = (v: string) => PINNED_HOOK.replace("@0.8.1 ", `@${v} `);
+    assert.match((await shell(at("0.8.0"), env)).stdout, /cli 0\.8\.0/);
+    registry.list(["0.8.0", "0.8.1"]);
+    assert.equal((await shell(at("0.8.1"), env)).stdout, "");
+    assert.match((await shell(STOP_HOOK, env)).stdout, /"decision":"block"/);
+  } finally {
+    await registry.done();
+    await rm(cache, { recursive: true, force: true });
+  }
+});
+
 test("with npm unreachable and nothing cached, the Stop hook command ends at once, exits 0 and prints nothing", async () => {
-  const hook = await runShell(STOP_HOOK, 30_000);
-  assert.deepEqual({ code: hook.code, stdout: hook.stdout, stderr: hook.stderr }, { code: 0, stdout: "", stderr: "" });
-  assert.ok(hook.seconds < 20, `took ${hook.seconds} seconds`);
+  const cache = await mkdtemp(join(tmpdir(), "tesna-npm-cache-"));
+  try {
+    const hook = await shell(STOP_HOOK, { npm_config_cache: cache, npm_config_registry: "http://127.0.0.1:9" }, 30_000);
+    assert.deepEqual({ code: hook.code, stdout: hook.stdout, stderr: hook.stderr }, { code: 0, stdout: "", stderr: "" });
+    assert.ok(hook.seconds < 20, `took ${hook.seconds} seconds`);
+  } finally {
+    await rm(cache, { recursive: true, force: true });
+  }
+});
+
+const settingsWith = (hooks: unknown, indent: string | number = 2) => `${JSON.stringify({ permissions: { allow: ["Bash(ls)"] }, hooks }, null, indent)}\n`;
+const tesnaHook = (command: string) => ({ type: "command", command, timeout: 300 });
+
+test("withStopHook recognises Tesna's own earlier commands and nothing else, and says what it did", () => {
+  for (const own of [OLD_HOOK, PINNED_HOOK, PINNED_HOOK.replace("0.8.1", "0.9.0-rc.1"), PINNED_HOOK.replace("0.8.1", "12.40.7")]) {
+    const done = withStopHook(settingsWith({ Stop: [{ hooks: [tesnaHook(own)] }] }));
+    assert.deepEqual(stopCommands(done.text ?? ""), [STOP_HOOK], own);
+    assert.deepEqual({ added: done.added, replaced: done.replaced.length, removed: done.removed, custom: done.custom }, { added: false, replaced: 1, removed: 0, custom: [] }, own);
+  }
+  const current = withStopHook(settingsWith({ Stop: [{ hooks: [tesnaHook(STOP_HOOK)] }] }));
+  assert.deepEqual({ text: current.text, added: current.added, replaced: current.replaced, removed: current.removed }, { text: null, added: false, replaced: [], removed: 0 });
+  const others = ["cd app && " + OLD_HOOK, `${OLD_HOOK} && echo mine`, "npx -y @tesna-dev/cli@latest check --hook", "npx -y @tesna-dev/cli@0.8.0 check --hook", `cd app && ${STOP_HOOK}`];
+  for (const command of others) {
+    const done = withStopHook(settingsWith({ Stop: [{ hooks: [tesnaHook(command)] }] }));
+    assert.equal(done.text, null, command);
+    assert.equal(done.added, false, command);
+    assert.deepEqual(done.custom, command.includes(STOP_HOOK) ? [] : [command], command);
+  }
+  const unrelated = withStopHook(settingsWith({ Stop: [{ hooks: [{ type: "command", command: "echo check --hook" }] }] }));
+  assert.equal(unrelated.added, true);
+});
+
+test("withStopHook leaves a Tesna hook under another event alone and still adds the Stop hook", () => {
+  const done = withStopHook(settingsWith({ SubagentStop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }));
+  const out = JSON.parse(done.text ?? "");
+  assert.equal(done.added, true);
+  assert.deepEqual(done.replaced, []);
+  assert.deepEqual(out.hooks.SubagentStop, [{ hooks: [tesnaHook(OLD_HOOK)] }]);
+  assert.deepEqual(stopCommands(done.text ?? ""), [STOP_HOOK]);
+});
+
+test("withStopHook keeps the file's indentation, drops no other group and leaves no empty group behind", () => {
+  for (const indent of [4, "\t"]) {
+    const out = withStopHook(settingsWith({ Stop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }, indent)).text;
+    assert.equal(out, settingsWith({ Stop: [{ hooks: [tesnaHook(STOP_HOOK)] }] }, indent));
+  }
+  const bare = settingsWith({ Stop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }).trimEnd();
+  assert.equal(withStopHook(bare).text, settingsWith({ Stop: [{ hooks: [tesnaHook(STOP_HOOK)] }] }).trimEnd());
+
+  const dupes = settingsWith({ Stop: [{ hooks: [tesnaHook(STOP_HOOK)] }, { hooks: [tesnaHook(OLD_HOOK)] }, { matcher: "x", hooks: [] }, { hooks: [{ type: "command", command: "echo hi" }, tesnaHook(PINNED_HOOK)] }] });
+  const done = withStopHook(dupes);
+  assert.equal(done.removed, 2);
+  assert.deepEqual(JSON.parse(done.text ?? "").hooks.Stop, [{ hooks: [tesnaHook(STOP_HOOK)] }, { matcher: "x", hooks: [] }, { hooks: [{ type: "command", command: "echo hi" }] }]);
+});
+
+test("withStopHook finds an old hook after a group that has no hooks list", () => {
+  const done = withStopHook(settingsWith({ Stop: [{ matcher: "x" }, null, { hooks: [tesnaHook(OLD_HOOK)] }] }));
+  assert.equal(done.replaced.length, 1);
+  assert.deepEqual(JSON.parse(done.text ?? "").hooks.Stop, [{ matcher: "x" }, null, { hooks: [tesnaHook(STOP_HOOK)] }]);
+});
+
+async function inSettings(content: string, fn: (file: string, dir: string) => Promise<void>) {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ "package.json": "{}" }, async (dir) => {
+      const file = join(dir, ".claude", "settings.json");
+      await mkdir(join(dir, ".claude"));
+      await writeFile(file, content);
+      await fn(file, dir);
+    });
+  } finally {
+    server.close();
+  }
+}
+
+test("init --hooks replaces Tesna's own old command, says what that changed, and doctor sees the old command until then", async () => {
+  const text = settingsWith({ Stop: [{ hooks: [{ type: "command", command: "echo hi", timeout: 5 }, tesnaHook(OLD_HOOK)] }, { matcher: "x", hooks: [{ type: "command", command: "echo bye" }] }], PreToolUse: [{ hooks: [tesnaHook(OLD_HOOK)] }] }, 4);
+  await inSettings(text, async (file) => {
+    assert.match(await capture(() => run(["doctor"])), /! The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached\n {4}npx @tesna-dev\/cli init --hooks replaces it\n/);
+    const out = await capture(() => run(["init", "--hooks"]));
+    assert.match(out, /\nUpdated the Tesna Stop hook in \.claude\/settings\.json\. It no longer waits on npm when npm can't be reached\.\n/);
+    assert.doesNotMatch(out, /Nothing else/);
+    const updated = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(updated.hooks.Stop[0].hooks, [{ type: "command", command: "echo hi", timeout: 5 }, tesnaHook(STOP_HOOK)]);
+    assert.deepEqual(updated.hooks.PreToolUse, [{ hooks: [tesnaHook(OLD_HOOK)] }]);
+    assert.equal((await readFile(file, "utf8")).split("\n")[1], '    "permissions": {');
+    const done = await readFile(file, "utf8");
+    assert.match(await capture(() => run(["init", "--hooks"])), /already has the Tesna Stop hook/);
+    assert.equal(await readFile(file, "utf8"), done);
+    const doctor = await capture(() => run(["doctor"]));
+    assert.match(doctor, /✓ Claude Code Stop hook is installed/);
+    assert.doesNotMatch(doctor, /old command|older form/);
+  });
+});
+
+test("init --hooks says it removed a duplicate Tesna hook, and leaves no empty group", async () => {
+  await inSettings(settingsWith({ Stop: [{ hooks: [tesnaHook(PINNED_HOOK)] }, { hooks: [tesnaHook(STOP_HOOK)] }] }), async (file) => {
+    const out = await capture(() => run(["init", "--hooks"]));
+    assert.match(out, /\nUpdated the Tesna Stop hook in \.claude\/settings\.json\. It no longer names one CLI version, which could leave it doing nothing\. Removed 1 duplicate Tesna Stop hook\.\n/);
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")).hooks.Stop, [{ hooks: [tesnaHook(STOP_HOOK)] }]);
+  });
+  await inSettings(settingsWith({ Stop: [{ hooks: [tesnaHook(STOP_HOOK)] }, { hooks: [tesnaHook(OLD_HOOK)] }] }), async (file) => {
+    const out = await capture(() => run(["init", "--hooks"]));
+    assert.match(out, /\nRemoved 1 duplicate Tesna Stop hook from \.claude\/settings\.json; one is left\.\n/);
+    assert.doesNotMatch(out, /Updated/);
+    assert.deepEqual(JSON.parse(await readFile(file, "utf8")).hooks.Stop, [{ hooks: [tesnaHook(STOP_HOOK)] }]);
+  });
+});
+
+test("a Tesna hook wrapped by hand is left alone, no second one is added, and init and doctor say what to replace it with", async () => {
+  for (const command of [`cd app && ${OLD_HOOK}`, "npx -y @tesna-dev/cli@latest check --hook"]) {
+    const text = settingsWith({ Stop: [{ hooks: [tesnaHook(command)] }] });
+    await inSettings(text, async (file) => {
+      const out = await capture(() => run(["init", "--hooks"]));
+      assert.doesNotMatch(out, /Updated|Added a Stop hook|no longer waits/);
+      assert.ok(out.includes(`.claude/settings.json has a Tesna Stop hook that is written by hand and in an older form, so init left it alone:\n  ${command}\nIt can wait on npm. Replace its command with:\n  ${STOP_HOOK}\n`), out);
+      assert.equal(await readFile(file, "utf8"), text);
+      const doctor = await capture(() => run(["doctor"]));
+      assert.ok(doctor.includes(`! The Claude Code Stop hook is written by hand in an older form, which can wait on npm\n    Replace its command with: ${STOP_HOOK}\n`), doctor);
+      assert.doesNotMatch(doctor, /Stop hook is installed/);
+    });
+  }
+});
+
+test("a Tesna hook under another event is not the Stop hook: init adds one and says so, doctor counts only Stop", async () => {
+  await inSettings(settingsWith({ SubagentStop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }), async (file) => {
+    assert.doesNotMatch(await capture(() => run(["doctor"])), /Stop hook/);
+    const out = await capture(() => run(["init", "--hooks"]));
+    assert.match(out, /Added a Stop hook to \.claude\/settings\.json/);
+    assert.doesNotMatch(out, /Updated/);
+    const after = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(after.hooks.SubagentStop, [{ hooks: [tesnaHook(OLD_HOOK)] }]);
+    assert.deepEqual(after.hooks.Stop, [{ hooks: [tesnaHook(STOP_HOOK)] }]);
+  });
+});
+
+test("doctor sees an old Stop hook that follows a group without a hooks list", async () => {
+  await inSettings(settingsWith({ Stop: [{ matcher: "x" }, { hooks: [tesnaHook(OLD_HOOK)] }] }), async () => {
+    assert.match(await capture(() => run(["doctor"])), /! The Claude Code Stop hook is the old command/);
+  });
+});
+
+test("init --hooks says what to do when the settings file cannot be written", { skip: process.getuid?.() === 0 }, async () => {
+  await inSettings(settingsWith({ Stop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }), async (file, dir) => {
+    await chmod(file, 0o444);
+    try {
+      await assert.rejects(run(["init", "--hooks"]), (e: { code: number; message: string }) => {
+        assert.equal(e.code, EXIT.usage);
+        assert.ok(e.message.startsWith("Couldn't write .claude/settings.json (EACCES: permission denied). "), e.message);
+        assert.ok(e.message.includes("Already written: tesna.yaml"), e.message);
+        assert.ok(e.message.includes(`Make it writable and run \`tesna init --hooks\` again, or set the Stop hook's command to: ${STOP_HOOK}`), e.message);
+        return true;
+      });
+      assert.equal(await readFile(file, "utf8"), settingsWith({ Stop: [{ hooks: [tesnaHook(OLD_HOOK)] }] }));
+      assert.ok((await readFile(join(dir, "tesna.yaml"), "utf8")).includes("project: TES"));
+    } finally {
+      await chmod(file, 0o644);
+    }
+  });
+});
+
+test("doctor fails on a Node older than 20, where the Stop hook would do nothing and say nothing", async () => {
+  const { server } = await fakeTesna();
+  const real = process.versions.node;
+  try {
+    await inRepo(BASE_FILES, async () => {
+      Object.defineProperty(process.versions, "node", { value: "18.20.4", configurable: true });
+      let out = "";
+      try {
+        out = await capture(() => run(["doctor"]));
+      } finally {
+        Object.defineProperty(process.versions, "node", { value: real, configurable: true });
+      }
+      assert.match(out, /✗ Node 18\.20\.4 is older than 20\. Tesna needs Node 20 or newer, and the Stop hook does nothing, with no message, on older Node\n {4}Install Node 20 or newer\n/);
+      assert.doesNotMatch(await capture(() => run(["doctor"])), /Node \d/);
+    });
+  } finally {
+    server.close();
+  }
 });
 
 test("--hooks never overwrites a settings file it cannot read", async () => {
@@ -515,11 +760,12 @@ test("--hooks refuses a settings file whose hooks are not the shape Claude Code 
   for (const bad of ['{"hooks":{"Stop":{}}}', '{"hooks":[]}', '{"hooks":"x"}']) {
     assert.throws(() => withStopHook(bad), (e: { code: number }) => e.code === EXIT.usage, bad);
   }
-  assert.match(withStopHook('{"hooks":{"Stop":[{"hooks":"odd"},null]}}') ?? "", /check --hook/);
+  assert.match(withStopHook('{"hooks":{"Stop":[{"hooks":"odd"},null]}}').text ?? "", /check --hook/);
 });
 
 test("withStopHook starts from nothing and leaves an up-to-date file alone", () => {
   const once = withStopHook("");
-  assert.ok(once);
-  assert.equal(withStopHook(once), null);
+  assert.ok(once.text);
+  assert.equal(once.added, true);
+  assert.equal(withStopHook(once.text).text, null);
 });

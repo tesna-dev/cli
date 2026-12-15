@@ -195,20 +195,31 @@ function assumedCounterexamples() {
     const total = agreed.filter((c) => c.verdict !== "guard").length;
     const assumed = cases.length - agreed.length;
     const guards = agreed.filter((c) => c.verdict === "guard").length;
+    const red = cases.filter((c) => !["proven", "guard"].includes(c.verdict)).length;
     const { terminal, markdown, status } = summariesOf(cases);
     const out = (what: string) => found.push(`${at}: ${what}`);
-    for (const [name, text, lists] of [["terminal", terminal, true], ["comment", markdown, false], ["status", status, true]] as const) {
+    for (const [name, text, lists] of [["terminal", terminal, true], ["comment", markdown, Boolean(assumed)], ["status", status, true]] as const) {
       const said = { proven: count(text, /(\d+) of \d+ /), total: count(text, /\d+ of (\d+) /), assumed: count(text, /(\d+) (?:test cases? (?:is|are) )?assumed/), guards: count(text, /(\d+) guards? still pass/) };
       const nothing = [...text.matchAll(/(\d+) (?:proves? nothing|fails?|tests? didn't run(?: before)?|not automated)/g)].reduce((sum, m) => sum + Number(m[1]), 0);
       if (said.proven !== proven || said.total !== total) out(`the ${name} says ${said.proven} of ${said.total} agreed proven, it is ${proven} of ${total}`);
       if (said.assumed !== assumed) out(`the ${name} says ${said.assumed} assumed, it is ${assumed}`);
       if (said.guards !== guards) out(`the ${name} says ${said.guards} guards, it is ${guards}`);
       if (said.total + said.guards + said.assumed !== cases.length) out(`the ${name} counts add up to ${said.total + said.guards + said.assumed} of ${cases.length} test cases`);
-      if (lists && said.proven + nothing !== said.total) out(`the ${name} lists ${said.proven} proven and ${nothing} not, of ${said.total} agreed`);
+      if (lists && nothing !== red) out(`the ${name} names ${nothing} test cases that are not proven or a guard, ${red} are`);
       if (assumed && !total && /\b0 of 0\b/.test(text)) out(`the ${name} says 0 of 0 when every test case is assumed or a guard`);
       if (assumed && !/nobody has agreed|not agreed yet/.test(text)) out(`the ${name} never says nobody has agreed it`);
       if (!assumed && /assumed/.test(text)) out(`the ${name} says assumed when none is`);
     }
+    const head = markdown.split("\n")[0];
+    if (red) {
+      if (/failed before, pass after/.test(status)) out("the status says failed before, pass after on a run that is red");
+      if (assumed && /failed before your change, pass with it/.test(terminal)) out("the terminal says failed before your change, pass with it on a run that is red");
+      if (!/\nNext:\n/.test(terminal)) out("the terminal has no Next: advice on a run that is red");
+      const inHead = [...head.matchAll(/(\d+) (?:proves? nothing|fails?|tests? didn't run(?: before)?|not automated)/g)].reduce((sum, m) => sum + Number(m[1]), 0);
+      if (assumed && inHead !== red) out(`the comment's headline names ${inHead} of the ${red} test cases that are red`);
+    } else if (total && !/failed before, pass after/.test(status)) out("the status does not say failed before, pass after on a run that is green");
+    for (const [name, text] of [["comment", markdown], ["status", status]] as const) if (/No agreed test(?:s| cases) yet/.test(text) !== Boolean(assumed && !agreed.length)) out(`the ${name} ${agreed.length ? "says no test case is agreed" : "does not say no test case is agreed"} when ${agreed.length} are`);
+    for (const span of markdown.match(/`[^`]*`/g) ?? []) if ((span.match(/tesna agree/g) ?? []).length > 1) out(`the comment puts two agree commands in one code span: ${span}`);
     const stories = [...new Set(cases.flatMap((c, i) => (c.assumed ? [i % 2 ? "TES-2" : "TES-1"] : [])))];
     for (const story of ["TES-1", "TES-2"]) if (terminal.includes(`tesna agree ${story}`) !== stories.includes(story)) out(`the terminal ${stories.includes(story) ? "leaves out" : "names"} tesna agree ${story}`);
     if (assumed && !markdown.includes(`\`tesna agree ${stories[0]}`)) out("the comment leaves out the agree command");
