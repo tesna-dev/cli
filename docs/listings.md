@@ -68,7 +68,7 @@ declares that header as required and secret. Without a token the endpoint answer
 
 Checked: the file is valid against the registry's published schema
 (`https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json`, checked with `ajv-cli`), and the
-description is 78 characters (the limit is 100). `mcp-publisher validate` was not run.
+description is 87 characters (the limit is 100). `mcp-publisher validate` was not run.
 
 The registry checks that the publisher controls the namespace in `name`. It does not check that the publisher controls
 the URL. The registry is in preview, so details may change.
@@ -104,7 +104,7 @@ A published version cannot be edited. To change the file later, raise `version` 
 
 Held in the repository: `action.yml` at the root with `name: Tesna prove`, `author`, and
 `branding: { icon: check-circle, color: green }`. `check-circle` is on GitHub's list of allowed Feather icons and
-`green` is an allowed colour. The `description` was shortened to 95 characters: a public report says the publish
+`green` is an allowed colour. The `description` is 101 characters: a public report says the publish
 form rejects 125 or more, although GitHub's docs state no limit.
 
 Rules from GitHub's docs: the repository is public; it has one `action.yml` at the root; the `name` must be unique, so
