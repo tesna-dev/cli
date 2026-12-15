@@ -110,6 +110,11 @@ branch added or changed into the base, and runs them in both. Each test case of 
 - **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
   after, and counts as OK
 
+A test case an agent added that nobody has agreed yet is **assumed**. `prove` still judges it like any other and
+still exits `1` when it is not proven, but the "agreed tests proven" counts leave it out, the report marks its row
+`(assumed)`, and the summary says how many are assumed and that nobody has agreed them. A person agrees them in
+Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
+
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
 may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
 `tesna story TES-12` lists the keys. Every test that carries the key counts, and a failing one decides. A key you
@@ -181,8 +186,8 @@ jobs:
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
 to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
-`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
-have to be proven), `guards`, `uploaded`, `commit`.
+`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (agreed test cases that
+have to be proven), `assumed` (test cases nobody has agreed yet, counted apart), `guards`, `uploaded`, `commit`.
 
 On a pull request the action also:
 
@@ -237,7 +242,7 @@ Commit what it adds (`.claude/skills/tesna` and `skills-lock.json`): `tesna prov
 tree has changes that are not committed, untracked files included.
 
 **The Claude Code plugin.** This repository is also a Claude Code plugin and a one-plugin marketplace. The plugin
-carries the same skill and a `Stop` hook that runs `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`:
+carries the same skill and a `Stop` hook that runs the CLI's `check --hook` from npm:
 
 ```sh
 claude plugin marketplace add tesna-dev/cli
@@ -261,6 +266,21 @@ claude mcp add --transport http tesna https://app.tesna.dev/api/v1/mcp --header 
 Listings: the plugin marketplace file (`.claude-plugin/marketplace.json`) and the skill are read straight from this
 repository, so the lines above work today. A skills.sh page, an MCP Registry entry (`dev.tesna/tesna`) and a GitHub
 Marketplace page for the action only exist once each is submitted; `docs/listings.md` has the steps.
+
+The hook's command pins the CLI version that wrote it and tells `npx` to use its cache before asking npm, to give up
+after 5 seconds, and to stay silent:
+
+```sh
+npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@0.8.1 check --hook 2>/dev/null || true
+```
+
+The first run on a machine downloads the CLI (about 2 seconds); after that the hook takes about a second and does
+not need npm at all. With npm unreachable it exits 0 in under a second, with nothing printed (without a cached copy it
+does nothing). Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest
+version on every run and can wait over a minute and print an error when npm cannot be reached. Run
+`tesna init --hooks` again to replace it: it changes only Tesna's own hook in `.claude/settings.json`, and
+`tesna doctor` says when the old command is still there. Because the version is pinned, the hook does not update
+itself: run `npx @tesna-dev/cli@latest init --hooks` (or update the plugin) to move it to a newer version.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to

@@ -1,6 +1,6 @@
 ---
 name: verify-prove-verdicts
-description: Exhaustively check that `tesna prove` calls a test case proven only when its test really failed a check without the change and passed with it, and that the upload and exit code never read as a pass otherwise. Use after any change to src/prove.ts (parseJUnit, rulesFor, RUNNERS, find, judge, withFailures, isOk) or to proveWith or proveRun in src/cli.ts, when adding a test runner or a JUnit shape, or when a review questions a verdict.
+description: Exhaustively check that `tesna prove` calls a test case proven only when its test really failed a check without the change and passed with it, that the upload and exit code never read as a pass otherwise, and that the summaries count only agreed test cases as agreed. Use after any change to src/prove.ts (parseJUnit, rulesFor, RUNNERS, find, judge, withFailures, isOk, tally, summaryMarkdown), to src/report.ts or src/github.ts, or to proveWith or proveRun in src/cli.ts, when adding a test runner or a JUnit shape, or when a review questions a verdict.
 metadata:
   internal: true
 ---
@@ -30,7 +30,7 @@ To confirm that the check can still fail, run the mutation pass (about 3 minutes
 node .claude/skills/verify-prove-verdicts/mutate.ts
 ```
 
-It applies 16 scratch breaks to `src/prove.ts` and `src/cli.ts` one at a time, reruns the check, restores the file and prints `CAUGHT` or `MISSED` for each. A break counts as caught when some property gets more counterexamples than at baseline. It exits 1 if any break is missed or any anchor is `STALE`. If you interrupt it, run `git checkout src/` to undo the break it left in place.
+It applies 37 scratch breaks to `src/prove.ts`, `src/cli.ts`, `src/report.ts` and `src/github.ts` one at a time, reruns the check, restores the file and prints `CAUGHT` or `MISSED` for each. A break counts as caught when some property gets more counterexamples than at baseline. It exits 1 if any break is missed or any anchor is `STALE`. If you interrupt it, run `git checkout src/` to undo the break it left in place.
 
 ## Properties
 
@@ -42,13 +42,16 @@ Each property names the code it covers. The check derives what is right from wha
 4. **A guard that passes is OK.** Harm: a guard counted as a problem blocks a pull request that broke nothing. Covers `judge`.
 5. **No key, no proof.** A test case without a test key is never proven or OK. Covers `judge`.
 6. **isOk is exactly proven or guard.** Covers `isOk`.
-7. **The upload and the exit code.** `proveRun` (what `tesna prove` and `tesna demo` both run) uploads a `passed` status only for a proven or guard verdict, sends the verdict as `proof`, and `tesna prove` exits 0 only when every test case of the story is proven or a guard (README: "a test case with no test counts as not proven"). Harm: Tesna records a pass, or CI goes green, for a test case that proved nothing. Covers `proveRun` in `src/cli.ts`, run end to end through `run(["prove", ...])` against a local fake Tesna and a throwaway git repo.
+7. **The upload and the exit code.** `proveRun` (what `tesna prove` and `tesna demo` both run) uploads a `passed` status only for a proven or guard verdict, sends the verdict as `proof`, and `tesna prove` exits 0 only when every test case of the story is proven or a guard (README: "a test case with no test counts as not proven"). Harm: Tesna records a pass, or CI goes green, for a test case that proved nothing. Covers `proveRun` in `src/cli.ts`, run end to end through `run(["prove", ...])` against a local fake Tesna and a throwaway git repo. Assumed test cases (`assumed: true` from the server) change none of it: the same exit code, the same upload (every test case that ran is sent, with the same status and proof), and `assumed` is carried to the verdict in `--json`.
+8. **Agreed means agreed.** For every list of up to 3 test cases, each of the 7 verdicts assumed or not (2,954 lists, two stories), the terminal report, the comment (`summaryMarkdown`) and the commit status (`statusDescription`) count as agreed only the test cases that are not assumed. Each says how many are assumed and that nobody has agreed them, and the terminal and comment name `tesna agree` for each story that has one. The numbers each summary states add up to the number of test cases (agreed total, guards and assumed), the terminal and the status list every agreed test case that is not proven, and no summary says "0 of 0" while test cases are assumed. Without an assumed test case no summary mentions "assumed", so an older server reads as before. Every assumed row is marked and no other row is. Harm: a pull request reads "2 of 2 agreed tests proven" when a person agreed one. Covers `tally`, `assumedNote`, `renderReport`, `summaryMarkdown`, `statusDescription`.
+9. **Assumed does not change the verdict.** For every pair of base and head outcomes, as a guard and not, with a test key and without, `judge` gives an assumed test case the verdict, before and after of an agreed one, and keeps `assumed` on the verdict. Covers `judge`.
 
 ## Bounds
 
 - Properties 1 to 4 cover every pair of base and head reports for one test case. Each run holds 0, 1 or 2 targets (`chromium`, `webkit`), and each target reports one of: passed, skipped, failed an assertion, threw an error, errored because the app did not answer, failed with `<failure type="FAILURE">` saying the connection was refused (Chromium's text, and WebKit's on Linux and on Windows), errored with WebKit's Linux or Windows text, and for e2e every code in `E2E_VERDICTS`, `E2E_BLOCKED` and `APP_UNREACHABLE`. Every pair is checked as a guard and not, with a generated key (`tes-1.pay`, matched anywhere in the name) and a hand-set key (`login`, matched by exact name), under the 10 runner commands in `RUNNERS` in the test file. That is 3,235,240 verdicts.
 - Each report also holds tests that must never match: `tes-1.pay-twice`, `tes-1.pay.declined` and `login page renders`. They fail on the base and pass on the head, so a wrong match shows as a false proof.
-- Property 7 covers every pair of base and head outcomes (passed, failed, errored, skipped, missing) as a guard and not: 50 test cases in one `prove` run, plus three small stories for the exit code.
+- Property 7 covers every pair of base and head outcomes (passed, failed, errored, skipped, missing) as a guard and not: 50 test cases in one `prove` run, the same 50 all assumed, plus small stories for the exit code, among them mixes of agreed and assumed test cases.
+- Property 8 covers every list of 1 to 3 test cases with 14 choices each (7 verdicts, assumed or not): 2,954 lists. Property 9 covers 5 base outcomes, 5 head outcomes, guard or not, keyed or not: 100 pairs.
 
 ## Not covered
 
@@ -57,7 +60,8 @@ Each property names the code it covers. The check derives what is right from wha
 - The fallback in `find` that matches a test named exactly the test case's title when no test carries the key.
 - Upper-case keys, keys in a `describe` name only, and `classname`-only matches.
 - Checkouts, overlays, `runTests` reading the report, `.e2e/junit.xml`, and `tamper` flags.
-- The exit code for every mix of verdicts. Four stories cover it: all pairs, all OK, proven plus no key, and no key alone.
+- The exit code for every mix of verdicts. Eight stories cover it: all pairs, all OK, proven plus no key, no key alone, all pairs assumed, all assumed and OK, one agreed and proven plus one assumed and failing, and one agreed and proven plus one assumed without a key.
+- The wording of the summaries beyond the numbers, the `assumed` output of the action, and summaries of more than 3 test cases.
 
 ## When the check fails
 
@@ -74,9 +78,11 @@ When you add a runner to `RUNNERS` in `src/prove.ts`, add its command to `RUNNER
 | File | Functions | Checked by |
 | --- | --- | --- |
 | `src/prove.ts` | `parseJUnit`, `UNREACHABLE`, `REFUSED`, `Rules`, `rulesFor`, `RUNNERS` (`errorIsNoRun`, `noVerdict`), `runnersIn`, `find`, `keysIn`, `judge`, `withFailures`, `isOk` | properties 1 to 6 |
-| `src/cli.ts` | `proveRun`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code | property 7 |
+| `src/cli.ts` | `proveRun`: `reportable`, `ok`, the ingest `status` and `proof`, the exit code; `proveWith`: `assumed` carried from the server | property 7 |
+| `src/prove.ts` | `tally`, `assumedNote`, `summaryMarkdown` | properties 8 and 9 |
+| `src/report.ts`, `src/github.ts` | `renderReport`, `statusDescription` | property 8 |
 
-Last confirmed against commit `4bb784513ec23407b7ce98a13ab43ede20e01b08` (branch `verify-prove-verdicts`, on top of tesna-dev/cli main `8454263`).
+Last confirmed on branch `hook-and-summary` (0.8.1), on top of tesna-dev/cli main `b604041`: every property holds and the mutation pass catches all 37 breaks. Before that: `4bb784513ec23407b7ce98a13ab43ede20e01b08` (branch `verify-prove-verdicts`, on top of main `8454263`).
 
 At `8454263` the check found three breaks. That commit fixes them, and every property holds there:
 
@@ -86,6 +92,8 @@ At `8454263` the check found three breaks. That commit fixes them, and every pro
 - A second review found that WebKit words a refused connection differently per platform: `Could not connect to the server` on macOS (run here), `Could not connect: Connection refused` on Linux and `Couldn't connect to server` on Windows (both taken from memory of Playwright's own navigation tests, not run). The Linux and Windows texts fell through and read as a failed check. `REFUSED` now takes any `page.goto: Could not connect` or `Couldn't connect`, and `UNREACHABLE` takes `Couldn't connect to server`.
 - Known limit, kept on purpose: a `<failure>` whose text holds `ECONNREFUSED` counts as "couldn't run" even when it is an assertion, for example a test that expects a friendly message and receives the raw `connect ECONNREFUSED` text. The verdict is `no_baseline`, never a false proof. Telling the two apart needs each runner's assertion format, and the wrong guess there would be a false proof for an API test whose app was not started on the base.
 - A story with one proven test case and one test case without a test key exited 0, because `proveWith` (now `proveRun`) left `not_automated` out of `ok`.
+
+At `b604041` the summaries counted assumed test cases as agreed; properties 8 and 9 are the fix's check, and each of its 15 scratch breaks is caught by one of them or by property 7.
 
 `tesna demo` runs `proveRun` with the test cases supplied locally and `local: true`, which skips the upload, the CI summary and outputs, and the pull request status. Property 7 covers the upload path only for `tesna prove`; `test/demo.test.ts` covers the local path.
 

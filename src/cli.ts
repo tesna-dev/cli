@@ -11,7 +11,7 @@ import { tesnaWorkflow, WORKFLOW, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
-import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, LABEL, parseYaml, prHeadSha, proveCommit, setYamlKey, storyKeys, summaryMarkdown, tally, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { progress, renderReport, useColor } from "./report.ts";
 import { tamperFlags } from "./tamper.ts";
 
@@ -219,7 +219,10 @@ export function withAgentsSection(existing: string) {
   return existing.trim() ? `${existing.trimEnd()}\n\n${AGENTS_SECTION}` : AGENTS_SECTION;
 }
 
-export const STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
+export const STOP_HOOK = `npx -y --prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev/cli@${pkg.version} check --hook 2>/dev/null || true`;
+
+export const OLD_STOP_HOOK = 'npx -y "@tesna-dev/cli@>=0.5.0" check --hook';
+const OWN_STOP_HOOK = /^npx -y (?:"@tesna-dev\/cli@>=0\.5\.0"|--prefer-offline --fetch-retries=0 --fetch-timeout=5000 @tesna-dev\/cli@\d+\.\d+\.\d+) check --hook(?: 2>\/dev\/null \|\| true)?$/;
 
 export function withStopHook(existing: string) {
   const unusable = () => new CliError(".claude/settings.json doesn't have the shape Claude Code expects, so --hooks left it alone. Fix it, or add the Stop hook yourself (see the README).", EXIT.usage);
@@ -235,8 +238,26 @@ export function withStopHook(existing: string) {
   const hooks = (settings.hooks ??= {});
   if (typeof hooks !== "object" || Array.isArray(hooks) || (hooks.Stop !== undefined && !Array.isArray(hooks.Stop))) throw unusable();
   const stop = (hooks.Stop ??= []);
-  if (stop.some((group) => Array.isArray(group?.hooks) && group.hooks.some((h) => h?.command === STOP_HOOK))) return null;
-  stop.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
+  let found = false;
+  let changed = false;
+  for (const group of stop) {
+    if (!Array.isArray(group?.hooks)) continue;
+    group.hooks = group.hooks.filter((h) => {
+      if (typeof h?.command !== "string" || !OWN_STOP_HOOK.test(h.command)) return true;
+      if (found) {
+        changed = true;
+        return false;
+      }
+      found = true;
+      if (h.command !== STOP_HOOK) {
+        h.command = STOP_HOOK;
+        changed = true;
+      }
+      return true;
+    });
+  }
+  if (!found) stop.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
+  else if (!changed) return null;
   return `${JSON.stringify(settings, null, 2)}\n`;
 }
 
@@ -332,7 +353,8 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   const root = gitRoot();
   if (opts.ci && !root) throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
   const hookPath = join(root ?? process.cwd(), ".claude", "settings.json");
-  const hookText = opts.hooks ? withStopHook((await readText(hookPath)) ?? "") : null;
+  const hookBefore = (await readText(hookPath)) ?? "";
+  const hookText = opts.hooks ? withStopHook(hookBefore) : null;
   const { projects, workspace } = await listProjects();
   let created: string | undefined;
   let picked: { key: string; name: string; agree_in_chat?: boolean } | undefined;
@@ -362,10 +384,10 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
   for (const f of ["AGENTS.md", ...((await readText("CLAUDE.md")) !== null ? ["CLAUDE.md"] : [])]) await put(f, withAgentsSection((await readText(f)) ?? ""));
   const ignored = runner?.ignore ? await ignoreLine(runner.ignore) : undefined;
   if (ignored) writes.push(ignored);
-  let hookFile: { file: string; added: boolean } | undefined;
+  let hookFile: { file: string; added: boolean; updated?: boolean } | undefined;
   if (opts.hooks) {
     if (hookText) writes.push({ path: hookPath, text: hookText });
-    hookFile = { file: shown(hookPath), added: hookText !== null };
+    hookFile = { file: shown(hookPath), added: hookText !== null, ...(hookText !== null && /@tesna-dev\/cli@\S* check --hook/.test(hookBefore) && { updated: true }) };
   }
   const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
@@ -443,7 +465,9 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
   console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     console.log(
-      res.hooks.added
+      res.hooks.updated
+        ? `\n${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${res.hooks.file}. It no longer waits on npm when npm can't be reached. Nothing else in the file changed.`
+        : res.hooks.added
         ? `\n${res.would ? "Would add" : "Added"} a Stop hook to ${res.hooks.file}: before Claude Code stops, it is sent back once if an agreed test case has no passing test. The pull request check is the gate.`
         : `\n${res.hooks.file} already has the Tesna Stop hook.`,
     );
@@ -804,11 +828,11 @@ async function proveWith(keys: string[], values: ProveValues, json: boolean, liv
         const body = (await res.json().catch(() => ({}))) as {
           error?: string;
           title?: string;
-          test_cases?: { title: string; test_key: string | null; guard?: boolean }[];
+          test_cases?: { title: string; test_key: string | null; guard?: boolean; assumed?: boolean }[];
         };
         if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
         for (const t of body.test_cases ?? []) {
-          cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard });
+          cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard, assumed: t.assumed });
         }
       }
       return { stories, cases };
@@ -869,9 +893,10 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
   const count = (kind: string) => verdicts.filter((v) => v.verdict === kind).length;
   if (!local && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (!local && process.env.GITHUB_OUTPUT) {
+    const t = tally(verdicts);
     await appendFile(
       process.env.GITHUB_OUTPUT,
-      `proven=${count("proven")}\ntotal=${verdicts.length - count("guard")}\nguards=${count("guard")}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`,
+      `proven=${t.proven}\ntotal=${t.total}\nassumed=${t.assumed}\nguards=${count("guard")}\nuploaded=${uploaded ?? 0}\ncommit=${commit}\n`,
     );
   }
   live.stop();
