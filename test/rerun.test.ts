@@ -110,6 +110,19 @@ test("a case whose key is in no changed file is rerun with the changed files, wh
   });
 });
 
+test("when test files changed, the runs again use those files, never only a helper that holds the key", async () => {
+  const head = headOf({ "tests/keys.ts": 'export const SAVE = "tes-1.save SAVE10";\n', "tests/a.spec.ts": 'import { test } from "node:test";\nimport { SAVE } from "./keys";\ntest(SAVE, () => {});\n' });
+  await withRepo({ base: files(), head, cases: [SAVE] }, async ({ prove, log }) => {
+    const { code, stdout } = await prove();
+    assert.equal(code, 0);
+    assert.match(stdout, /✓ proven +SAVE10 takes 10% off the price +failed 3\/3 → passed 3\/3\n/);
+    assert.doesNotMatch(stdout, /ran once/);
+    const lines = await log();
+    assert.deepEqual(lines.slice(0, 2), ["before tests/a.spec.ts tests/keys.ts", "after tests/a.spec.ts tests/keys.ts"]);
+    for (const line of lines.slice(2)) assert.match(line, /^(?:before|after) tests\/a\.spec\.ts tests\/keys\.ts$/);
+  });
+});
+
 const PLAYWRIGHT = `echo "$*" >> "$TESNA_LOG"
 case " $* " in *" --retries=0 "*) mode=strict ;; *) mode=retry ;; esac
 side=before; [ -f after.flag ] && side=after
@@ -139,13 +152,20 @@ test("the retries flag goes after the Playwright command, replaces one the comma
   assert.equal(rerunCommand("npx playwright test {files} --reporter=junit"), "npx playwright test --retries=0 {files} --reporter=junit");
   assert.equal(rerunCommand("npx playwright test {files} --retries=2 --reporter=junit"), "npx playwright test --retries=0 {files} --reporter=junit");
   assert.equal(rerunCommand("vitest run {files} && playwright test {files}"), "vitest run {files} && playwright test --retries=0 {files}");
+  assert.equal(rerunCommand("npx playwright test {files} --reporter=junit --retries=$RETRIES"), "npx playwright test --retries=0 {files} --reporter=junit");
+  assert.equal(rerunCommand('npx playwright test {files} --retries "$RETRIES" --reporter=junit'), "npx playwright test --retries=0 {files} --reporter=junit");
+  assert.equal(rerunCommand("npx playwright test {files} --retries 3 --reporter=junit"), "npx playwright test --retries=0 {files} --reporter=junit");
+  assert.equal(rerunCommand("npx playwright@1.58.2 test {files} --reporter=junit"), "npx playwright@1.58.2 test --retries=0 {files} --reporter=junit");
+  assert.equal(rerunCommand("npx --yes playwright@latest test {files}"), "npx --yes playwright@latest test --retries=0 {files}");
   for (const command of ["npx vitest run {files}", "python -m pytest {files}", "node --test {files}", "npm run e2e {files}"]) assert.equal(rerunCommand(command), command);
 });
 
-test("a comment that mentions tesna prove does not make a file a Tesna workflow", () => {
+test("a whole-line comment that mentions tesna prove does not make a file a Tesna workflow, and a # inside a command never hides one", () => {
   assert.equal(runsTesna("steps:\n  # run tesna prove here later\n  - run: npm test"), false);
-  assert.equal(runsTesna("steps:\n  - run: npm test # tesna prove\n  - uses: actions/checkout@v4 # tesna-dev/cli"), false);
   assert.equal(runsTesna("steps:\n  - run: |\n      # tesna prove\n      npm test"), false);
+  assert.equal(runsTesna('steps:\n  - run: echo "build #1" && npx tesna prove'), true);
+  assert.equal(runsTesna("steps:\n  - run: echo build #1 && tesna prove"), true);
+  assert.equal(runsTesna("steps:\n  - uses: tesna-dev/cli@v0 # on every pull request"), true);
   assert.equal(runsTesna("steps:\n  - run: tesna prove # on every pull request"), true);
   assert.equal(runsTesna("steps:\n  # the step below checks things\n  - uses: tesna-dev/cli@v0"), true);
 });

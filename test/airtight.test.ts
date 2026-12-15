@@ -247,7 +247,7 @@ async function ran(args: string[]) {
   }
 }
 
-test("prove reruns only the files of the cases about to be proven, two more times per side, and calls the one that flakes flaky", async () => {
+test("prove reruns the test files the first run used, two more times per side, and calls the one that flakes flaky", async () => {
   await rerunRepo(async (_dir, uploads, log) => {
     const { code, stdout, stderr } = await ran(["prove"]);
     assert.equal(code, EXIT.failed);
@@ -262,7 +262,7 @@ test("prove reruns only the files of the cases about to be proven, two more time
     const lines = await log();
     assert.equal(lines.length, 2 + 2 * RERUNS);
     assert.match(lines[0], /discount\.test\.js.*guard\.test\.js|guard\.test\.js.*discount\.test\.js/);
-    for (const line of lines.slice(2)) assert.equal(line, "discount.test.js");
+    for (const line of lines.slice(2)) assert.equal(line, lines[0]);
     assert.deepEqual(
       uploads[0].results.map((r) => [r.key, r.status, r.proof]),
       [

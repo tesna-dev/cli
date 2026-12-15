@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.091" timestamp="2026-12-15T12:36:48.192667+01:00" hostname=""><testcase classname="" name="test_syntax" time="0.000"><error message="collection failure">../venv/lib/python3.14/site-packages/_pytest/python.py:528: in importtestmodule
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.092" timestamp="2026-12-15T17:16:44.637793+01:00" hostname=""><testcase classname="" name="test_syntax" time="0.000"><error message="collection failure">../venv/lib/python3.14/site-packages/_pytest/python.py:528: in importtestmodule
     mod = import_path(
 ../venv/lib/python3.14/site-packages/_pytest/pathlib.py:640: in import_path
     importlib.import_module(module_name)
@@ -21,7 +21,7 @@
            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 /Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/ast.py:46: in parse
     return compile(source, filename, mode, flags,
-E     File "/work/py/test_syntax.py", line 2
-E       assert 1 +
-E                 ^
+E     File "/work/py/test_syntax.py", line 1
+E       def (:
+E           ^
 E   SyntaxError: invalid syntax</error></testcase></testsuite></testsuites>

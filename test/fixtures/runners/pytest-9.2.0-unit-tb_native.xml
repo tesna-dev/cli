@@ -1,0 +1,314 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="16" skipped="0" tests="18" time="0.035" timestamp="2026-12-15T17:16:46.816449+01:00" hostname=""><testcase classname="test_unit.UnitTear" name="test_tes_1_u1_unittest_teardown" time="0.000"><failure message="RuntimeError: tearDown exploded">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 672, in run
+    self._callTearDown()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 629, in _callTearDown
+    self.tearDown()
+    ~~~~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 6, in tearDown
+    raise RuntimeError("tearDown exploded")
+RuntimeError: tearDown exploded</failure></testcase><testcase classname="test_unit.UnitCleanup" name="test_tes_1_u2_unittest_cleanup" time="0.000"><failure message="RuntimeError: cleanup exploded">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 706, in doCleanups
+    self._callCleanup(function, *args, **kwargs)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 632, in _callCleanup
+    function(*args, **kwargs)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/work/py/test_unit.py", line 13, in clean
+    raise RuntimeError("cleanup exploded")
+RuntimeError: cleanup exploded</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u3_unittest_body_key_error" time="0.000"><failure message="KeyError: 'x'">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 669, in run
+    self._callTestMethod(testMethod)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 615, in _callTestMethod
+    result = method()
+  File "/work/py/test_unit.py", line 18, in test_tes_1_u3_unittest_body_key_error
+    {}["x"]
+    ~~^^^^^
+KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u4_unittest_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 669, in run
+    self._callTestMethod(testMethod)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 615, in _callTestMethod
+    result = method()
+  File "/work/py/test_unit.py", line 20, in test_tes_1_u4_unittest_assert_equal
+    self.assertEqual(1, 2)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 925, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 918, in _baseAssertEqual
+    raise self.failureException(msg)
+AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit" name="test_tes_1_u5_decorated" time="0.000"><failure message="KeyError: 'x'">Traceback (most recent call last):
+  File "/work/venv/lib/python3.14/site-packages/_pytest/runner.py", line 361, in from_call
+    result: TResult | None = func()
+                             ~~~~^^
+  File "/work/venv/lib/python3.14/site-packages/_pytest/runner.py", line 250, in &lt;lambda&gt;
+    lambda: runtest_hook(item=item, **kwds),
+            ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+           ~~~~~~~~~~~~~~^
+        self.name, self._hookimpls.copy(), call_kwargs, firstresult
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 195, in _multicall
+    raise exception
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 167, in _multicall
+    teardown.throw(exception)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/_pytest/logging.py", line 878, in pytest_runtest_call
+    yield
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 167, in _multicall
+    teardown.throw(exception)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/_pytest/capture.py", line 906, in pytest_runtest_call
+    return (yield)
+            ^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 167, in _multicall
+    teardown.throw(exception)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/_pytest/skipping.py", line 268, in pytest_runtest_call
+    return (yield)
+            ^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/work/venv/lib/python3.14/site-packages/_pytest/runner.py", line 184, in pytest_runtest_call
+    item.runtest()
+    ~~~~~~~~~~~~^^
+  File "/work/venv/lib/python3.14/site-packages/_pytest/python.py", line 1798, in runtest
+    self.ihook.pytest_pyfunc_call(pyfuncitem=self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_caller.py", line 197, in __call__
+    return self._hookexec(
+           ~~~~~~~~~~~~~~^
+        self.name, self._hookimpls.copy(), call_kwargs, firstresult
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_manager.py", line 183, in _hookexec
+    return self._inner_hookexec(hook_name, methods, kwargs, firstresult)
+           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 195, in _multicall
+    raise exception
+  File "/work/venv/lib/python3.14/site-packages/pluggy/_execution.py", line 147, in _multicall
+    res = hook_impl.function(*args)
+  File "/work/venv/lib/python3.14/site-packages/_pytest/python.py", line 187, in pytest_pyfunc_call
+    result = testfunction(**testargs)
+  File "/work/py/test_unit.py", line 31, in test_tes_1_u5_decorated
+    inner()
+    ~~~~~^^
+  File "/work/py/test_unit.py", line 26, in wrapper
+    return f(*a, **k)
+  File "/work/py/test_unit.py", line 30, in inner
+    {}["x"]
+    ~~^^^^^
+KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitSetUpTear" name="test_tes_1_u6_setup_and_teardown_both" time="0.000"><failure message="RuntimeError: setUp exploded again">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 665, in run
+    self._callSetUp()
+    ~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 612, in _callSetUp
+    self.setUp()
+    ~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 35, in setUp
+    raise RuntimeError("setUp exploded again")
+RuntimeError: setUp exploded again</failure></testcase><testcase classname="test_unit.UnitBodyAndCleanup" name="test_tes_1_u7_body_fails_and_cleanup_fails" time="0.002"><failure message="AssertionError: 1 != 2">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 669, in run
+    self._callTestMethod(testMethod)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 615, in _callTestMethod
+    result = method()
+  File "/work/py/test_unit.py", line 46, in test_tes_1_u7_body_fails_and_cleanup_fails
+    self.assertEqual(1, 2)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 925, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 918, in _baseAssertEqual
+    raise self.failureException(msg)
+AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit.UnitBodyAndCleanup" name="test_tes_1_u7_body_fails_and_cleanup_fails" time="0.000"><error message="failed on teardown with &quot;RuntimeError: cleanup after failing body&quot;">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 706, in doCleanups
+    self._callCleanup(function, *args, **kwargs)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 632, in _callCleanup
+    function(*args, **kwargs)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/work/py/test_unit.py", line 44, in clean
+    raise RuntimeError("cleanup after failing body")
+RuntimeError: cleanup after failing body</error></testcase><testcase classname="test_unit.UnitAsyncSetup" name="test_tes_1_u8_async_setup" time="0.002"><failure message="RuntimeError: asyncSetUp exploded">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 665, in run
+    self._callSetUp()
+    ~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 99, in _callSetUp
+    self._callAsync(self.asyncSetUp)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 120, in _callAsync
+    return self._asyncioRunner.run(
+           ~~~~~~~~~~~~~~~~~~~~~~~^
+        func(*args, **kwargs),
+        ^^^^^^^^^^^^^^^^^^^^^^
+        context=self._asyncioTestContext
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/runners.py", line 128, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 50, in asyncSetUp
+    raise RuntimeError("asyncSetUp exploded")
+RuntimeError: asyncSetUp exploded</failure></testcase><testcase classname="test_unit.UnitAsyncBody" name="test_tes_1_u9_async_body" time="0.001"><failure message="AssertionError: 1 != 2">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 669, in run
+    self._callTestMethod(testMethod)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 102, in _callTestMethod
+    result = self._callMaybeAsync(method)
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 128, in _callMaybeAsync
+    return self._asyncioRunner.run(
+           ~~~~~~~~~~~~~~~~~~~~~~~^
+        func(*args, **kwargs),
+        ^^^^^^^^^^^^^^^^^^^^^^
+        context=self._asyncioTestContext,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/runners.py", line 128, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 57, in test_tes_1_u9_async_body
+    self.assertEqual(1, 2)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 925, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 918, in _baseAssertEqual
+    raise self.failureException(msg)
+AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit.UnitAsyncTear" name="test_tes_1_u10_async_teardown" time="0.001"><failure message="RuntimeError: asyncTearDown exploded">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 672, in run
+    self._callTearDown()
+    ~~~~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 111, in _callTearDown
+    self._callAsync(self.asyncTearDown)
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/async_case.py", line 120, in _callAsync
+    return self._asyncioRunner.run(
+           ~~~~~~~~~~~~~~~~~~~~~~~^
+        func(*args, **kwargs),
+        ^^^^^^^^^^^^^^^^^^^^^^
+        context=self._asyncioTestContext
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/runners.py", line 128, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/asyncio/base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 61, in asyncTearDown
+    raise RuntimeError("asyncTearDown exploded")
+RuntimeError: asyncTearDown exploded</failure></testcase><testcase classname="test_unit.UnitPatched" name="test_tes_1_u11_mock_patch_decorated" time="0.000"><failure message="KeyError: 'x'">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 669, in run
+    self._callTestMethod(testMethod)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 615, in _callTestMethod
+    result = method()
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/mock.py", line 1439, in patched
+    return func(*newargs, **newkeywargs)
+  File "/work/py/test_unit.py", line 68, in test_tes_1_u11_mock_patch_decorated
+    {}["x"]
+    ~~^^^^^
+KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitSubTest" name="test_tes_1_u12_subtest" time="0.001"><failure message="AssertionError: 0 != 5">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 565, in subTest
+    yield
+  File "/work/py/test_unit.py", line 74, in test_tes_1_u12_subtest
+    self.assertEqual(i, 5)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 925, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 918, in _baseAssertEqual
+    raise self.failureException(msg)
+AssertionError: 0 != 5</failure><failure message="AssertionError: 1 != 5">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 565, in subTest
+    yield
+  File "/work/py/test_unit.py", line 74, in test_tes_1_u12_subtest
+    self.assertEqual(i, 5)
+    ~~~~~~~~~~~~~~~~^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 925, in assertEqual
+    assertion_func(first, second, msg=msg)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 918, in _baseAssertEqual
+    raise self.failureException(msg)
+AssertionError: 1 != 5</failure></testcase><testcase classname="test_unit.UnitCleanupBodyPasses" name="test_tes_1_u13_body_passes_cleanup_raises" time="0.000"><failure message="RuntimeError: cleanup method exploded">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 706, in doCleanups
+    self._callCleanup(function, *args, **kwargs)
+    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 632, in _callCleanup
+    function(*args, **kwargs)
+    ~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/work/py/test_unit.py", line 80, in cleanup_method
+    raise RuntimeError("cleanup method exploded")
+RuntimeError: cleanup method exploded</failure></testcase><testcase classname="test_unit.UnitHelperInSetUp" name="test_tes_1_u14_setup_calls_helper" time="0.000"><failure message="RuntimeError: helper in setUp">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 665, in run
+    self._callSetUp()
+    ~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 612, in _callSetUp
+    self.setUp()
+    ~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 86, in setUp
+    self.helper()
+    ~~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 88, in helper
+    raise RuntimeError("helper in setUp")
+RuntimeError: helper in setUp</failure></testcase><testcase classname="test_unit.UnitNamedLikeTest" name="test_tes_1_u15_x" time="0.000"><failure message="RuntimeError: setUp in a class whose test is named setUp-like">Traceback (most recent call last):
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 58, in testPartExecutor
+    yield
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 665, in run
+    self._callSetUp()
+    ~~~~~~~~~~~~~~~^^
+  File "/Library/Frameworks/Python.framework/Versions/3.14/lib/python3.14/unittest/case.py", line 612, in _callSetUp
+    self.setUp()
+    ~~~~~~~~~~^^
+  File "/work/py/test_unit.py", line 94, in setUp
+    raise RuntimeError("setUp in a class whose test is named setUp-like")
+RuntimeError: setUp in a class whose test is named setUp-like</failure></testcase></testsuite></testsuites>

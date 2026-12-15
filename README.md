@@ -119,8 +119,8 @@ still named as a problem, with its advice, so a red check never reads as full su
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
 
 Before it calls a test case proven, `prove` runs the test files that hold that case two more times on each side, in
-the same checkouts. It finds them by the test key or title in the files your branch changed or, when the branch changed
-no test file, in every file your `tests:` glob matches. A proven row shows the counts (`failed 3/3 → passed 3/3`). If
+the same checkouts. It runs again the test files your branch changed, the ones the first run used, or, when the branch
+changed no test file, the files among those your `tests:` glob matches that hold the test key or title. A proven row shows the counts (`failed 3/3 → passed 3/3`). If
 any run differs, the row reads `flaky` (`failed 1/3 → passed 3/3`), shows the failure of the run that failed with your
 change, is not proven and makes `prove` exit `1`. A run that writes no report also counts as a run that differs, and
 its row says that (`no rerun result`) instead of "flaky". `prove` never runs your whole suite again: when no file holding
@@ -151,25 +151,33 @@ a failed check, whatever library raised it. With e2e, a step its model could not
 `MODEL_REFUSED` and the like) counts as "didn't run before". Other runners report a thrown error as a failure, except
 when it says the app did not answer (connection refused). Playwright and pytest write more detail, and `prove` uses it:
 
-- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. A failure is
-  a failed check, so a `KeyError`, a failed subprocess, bad JSON, a domain error or another exception under
-  `pytest.raises` counts. An import that cannot resolve inside the test (`ImportError`, `ModuleNotFoundError`) and a
-  `SyntaxError` stay "didn't run before". A `unittest` `setUp` or `tearDown` that raises is also written as a failure;
-  it reads "didn't run before" because its traceback starts in it. An `addCleanup` callback that raises cannot be told
-  from the test and counts as a failed check.
-- **Playwright** (1.58 and 1.66): an assertion (`expect`, `node:assert`, chai or a custom matcher), a `TimeoutError`
-  such as a `click`, `fill` or `textContent` that times out, and a test timeout are failed checks when they happen in the
-  test body. A thrown error that is none of those, such as a `TypeError` or a plain `throw new Error(...)`, stays
-  "didn't run before" even in the test body, because it can be a missing import or a broken fixture as well as a failed
-  check: check with an assertion. `prove` reads where an error was raised from the stack in the report. An error,
-  assertion or timeout in a hook or fixture above the test in the same file, or raised by code in another file that the
-  test body did not call (a fixture imported from another file), reads "didn't run before". What the report cannot
-  tell: a hook or fixture written below the test in the same file reads as the test body, so a failed `expect` there
-  is a failed check, and a test whose callback is defined in another file reads as a hook.
+- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. For its own
+  runs Tesna asks pytest for the short traceback style (`--tb=short`, added to `PYTEST_ADDOPTS` and put in place of any
+  `--tb` in your command), then reads where the traceback starts. A failure whose traceback starts in the test function
+  is a failed check, so a `KeyError`, a failed subprocess, bad JSON, a domain error, another exception under
+  `pytest.raises`, or an error in a helper the test calls counts. A failure whose traceback starts anywhere else (a
+  `unittest` `setUp`, `tearDown`, `asyncSetUp`, `asyncTearDown` or an `addCleanup` callback) reads "didn't run before",
+  even when the test body passed. An import that cannot resolve inside the test (`ImportError`,
+  `ModuleNotFoundError`) and a `SyntaxError` stay "didn't run before". When Tesna cannot read where a failure started (a
+  plugin or an option changed the traceback), the failure reads "didn't run before" and says so.
+- **Playwright** (1.58.2 and 1.66.0, run for real): Tesna does not read the report's text to tell the test body from a
+  hook. For its own runs it adds a small reporter through the `PW_TEST_REPORTER` environment variable, which Playwright
+  runs next to the reporters you already use. It writes a temporary file in a folder Tesna removes afterwards.
+  The reporter records, for each test, whether the hooks and fixtures before the body finished without an error and
+  whether an error came from outside the hooks and fixtures. A test is a failed check only when the body ran and an
+  error came from the body: an assertion, a timeout, a plain `throw`, a `TypeError`, whatever library raised it, in
+  the test or in a helper, page object or callback it calls, wherever that code is written. An error in a `beforeEach`,
+  `beforeAll` or fixture reads "didn't run before", and so does a failure that only comes from an `afterEach`,
+  `afterAll` or a fixture's teardown after a body that passed. Reruns, `--retries` and several projects are covered; a
+  test whose attempts fail in different places is never a failed check. The `test:` command does not need to name
+  `playwright test`: a script such as `npm run e2e -- {files}` works, because the reporter travels in the
+  environment. Without the facts (a Playwright that does not honour `PW_TEST_REPORTER`, or a script that clears the
+  environment) a failing Playwright test reads "didn't run before" and one line says to run `playwright test`
+  directly as `test:` in `tesna.yaml`; it never reads as a failed check.
 
 Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
-`tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a comment that
-mentions `tesna prove` does not make a workflow a Tesna workflow. Reusable workflows, npm scripts that wrap
+`tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a whole-line
+comment that mentions `tesna prove` does not make a workflow a Tesna workflow (a `#` inside a command does not hide one). Reusable workflows, npm scripts that wrap
 `tesna prove` and composite actions are not covered.
 
 The test runner's own output is hidden; add `--verbose` to stream it for the run with your change. Colour is used only

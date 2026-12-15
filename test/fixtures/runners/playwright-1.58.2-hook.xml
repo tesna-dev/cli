@@ -1,17 +1,19 @@
-<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="0.555745">
-<testsuite name="hook.spec.ts" timestamp="2026-12-15T11:36:32.080Z" hostname="" tests="1" failures="1" skipped="0" time="0.001" errors="0">
+<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="0.5767800000000001">
+<testsuite name="hook.spec.ts" timestamp="2026-12-15T16:14:42.436Z" hostname="" tests="1" failures="1" skipped="0" time="0.001" errors="0">
 <testcase name="tes-1.g hook crash" classname="hook.spec.ts" time="0.001">
-<failure message="hook.spec.ts:3:5 tes-1.g hook crash" type="FAILURE">
-<![CDATA[  hook.spec.ts:3:5 › tes-1.g hook crash ────────────────────────────────────────────────────────────
+<failure message="hook.spec.ts:5:5 tes-1.g hook crash" type="FAILURE">
+<![CDATA[  hook.spec.ts:5:5 › tes-1.g hook crash ────────────────────────────────────────────────────────────
 
-    Error: setup exploded
+    Error: hook crash
 
       1 | import { test, expect } from "@playwright/test";
-    > 2 | test.beforeEach(() => { throw new Error("setup exploded"); });
-        |                               ^
-      3 | test("tes-1.g hook crash", async () => { expect(1).toBe(1); });
-      4 |
-        at /work/pwold/tests/hook.spec.ts:2:31
+      2 | test.beforeEach(() => {
+    > 3 |   throw new Error("hook crash");
+        |         ^
+      4 | });
+      5 | test("tes-1.g hook crash", async () => {});
+      6 |
+        at /work/pw/tests/hook.spec.ts:3:9
 ]]>
 </failure>
 </testcase>

@@ -1,0 +1,242 @@
+<testsuites id="" name="" tests="13" failures="3" skipped="1" errors="6" time="4.363899">
+<testsuite name="afterall_last.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="2" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.w4 first with file-level afterAll" classname="afterall_last.spec.ts" time="0.001">
+</testcase>
+<testcase name="tes-1.w5 last with file-level afterAll" classname="afterall_last.spec.ts" time="0">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/afterall_last-tes-1-w5-last-with-file-level-afterAll/error-context.md]]
+]]>
+</system-out>
+<error message="file level afterAll" type="Error">
+<![CDATA[  afterall_last.spec.ts:6:1 › tes-1.w5 last with file-level afterAll ───────────────────────────────
+
+    Error: file level afterAll
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | test.afterAll(() => {
+    > 3 |   throw new Error("file level afterAll");
+        |         ^
+      4 | });
+      5 | test("tes-1.w4 first with file-level afterAll", async () => {});
+      6 | test("tes-1.w5 last with file-level afterAll", async () => {});
+        at /work/pw/tests/afterall_last.spec.ts:3:9
+
+    Error Context: ../test-results/afterall_last-tes-1-w5-last-with-file-level-afterAll/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="auto.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="1" failures="1" skipped="0" time="0.003" errors="0">
+<testcase name="tes-1.u1 auto fixture asserts" classname="auto.spec.ts" time="0.003">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/auto-tes-1-u1-auto-fixture-asserts/error-context.md]]
+]]>
+</system-out>
+<failure message="auto fixture" type="expect.toBe">
+<![CDATA[  auto.spec.ts:8:1 › tes-1.u1 auto fixture asserts ─────────────────────────────────────────────────
+
+    Error: auto fixture
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | const test = base.extend<{ au: void }>({
+      3 |   au: [async ({}, use) => {
+    > 4 |     expect(1, "auto fixture").toBe(2);
+        |                               ^
+      5 |     await use();
+      6 |   }, { auto: true }],
+      7 | });
+        at Object._test.test.extend.au.auto (/work/pw/tests/auto.spec.ts:4:31)
+
+    Error Context: ../test-results/auto-tes-1-u1-auto-fixture-asserts/error-context.md
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="body_and_teardown.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="3" failures="1" skipped="0" time="2.011" errors="2">
+<testcase name="tes-1.x1 body fails and fixture teardown fails" classname="body_and_teardown.spec.ts" time="0.004">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/body_and_teardown-tes-1-x1-270a0--and-fixture-teardown-fails/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  body_and_teardown.spec.ts:8:1 › tes-1.x1 body fails and fixture teardown fails ───────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       7 | });
+       8 | test("tes-1.x1 body fails and fixture teardown fails", async ({ t }) => {
+    >  9 |   expect(1).toBe(2);
+         |             ^
+      10 | });
+      11 | test("tes-1.x2 body times out and fixture teardown fails", async ({ t }) => {
+      12 |   await new Promise((r) => setTimeout(r, 6000));
+        at /work/pw/tests/body_and_teardown.spec.ts:9:13
+
+    Error: fixture teardown after failing body
+
+      3 |   t: async ({}, use) => {
+      4 |     await use();
+    > 5 |     throw new Error("fixture teardown after failing body");
+        |           ^
+      6 |   },
+      7 | });
+      8 | test("tes-1.x1 body fails and fixture teardown fails", async ({ t }) => {
+        at Object.t (/work/pw/tests/body_and_teardown.spec.ts:5:11)
+
+    Error Context: ../test-results/body_and_teardown-tes-1-x1-270a0--and-fixture-teardown-fails/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.x2 body times out and fixture teardown fails" classname="body_and_teardown.spec.ts" time="2.006">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/body_and_teardown-tes-1-x2-ce936--and-fixture-teardown-fails/error-context.md]]
+]]>
+</system-out>
+<error message="Test timeout of 2000ms exceeded." type="Error">
+<![CDATA[  body_and_teardown.spec.ts:11:1 › tes-1.x2 body times out and fixture teardown fails ──────────────
+
+    Test timeout of 2000ms exceeded.
+
+    Error: fixture teardown after failing body
+
+      3 |   t: async ({}, use) => {
+      4 |     await use();
+    > 5 |     throw new Error("fixture teardown after failing body");
+        |           ^
+      6 |   },
+      7 | });
+      8 | test("tes-1.x1 body fails and fixture teardown fails", async ({ t }) => {
+        at Object.t (/work/pw/tests/body_and_teardown.spec.ts:5:11)
+
+    Error Context: ../test-results/body_and_teardown-tes-1-x2-ce936--and-fixture-teardown-fails/error-context.md
+]]>
+</error>
+</testcase>
+<testcase name="tes-1.x3 body passes and fixture teardown fails" classname="body_and_teardown.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/body_and_teardown-tes-1-x3-eaaea--and-fixture-teardown-fails/error-context.md]]
+]]>
+</system-out>
+<error message="fixture teardown after failing body" type="Error">
+<![CDATA[  body_and_teardown.spec.ts:14:1 › tes-1.x3 body passes and fixture teardown fails ─────────────────
+
+    Error: fixture teardown after failing body
+
+      3 |   t: async ({}, use) => {
+      4 |     await use();
+    > 5 |     throw new Error("fixture teardown after failing body");
+        |           ^
+      6 |   },
+      7 | });
+      8 | test("tes-1.x1 body fails and fixture teardown fails", async ({ t }) => {
+        at Object.t (/work/pw/tests/body_and_teardown.spec.ts:5:11)
+
+    Error Context: ../test-results/body_and_teardown-tes-1-x3-eaaea--and-fixture-teardown-fails/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="crash.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="2" failures="0" skipped="0" time="0" errors="2">
+<testcase name="k1 › tes-1.k1 beforeEach exits the worker" classname="crash.spec.ts" time="0">
+<error message="worker process exited unexpectedly (code=3, signal=null)" type="Error">
+<![CDATA[  crash.spec.ts:6:3 › k1 › tes-1.k1 beforeEach exits the worker ────────────────────────────────────
+
+    Error: worker process exited unexpectedly (code=3, signal=null)
+]]>
+</error>
+</testcase>
+<testcase name="tes-1.k2 body exits the worker" classname="crash.spec.ts" time="0">
+<error message="worker process exited unexpectedly (code=3, signal=null)" type="Error">
+<![CDATA[  crash.spec.ts:8:1 › tes-1.k2 body exits the worker ───────────────────────────────────────────────
+
+    Error: worker process exited unexpectedly (code=3, signal=null)
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="serial.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="2" failures="1" skipped="1" time="0.004" errors="0">
+<testcase name="tes-1.s1 serial first fails in body" classname="serial.spec.ts" time="0.004">
+<properties>
+<property name="serial" value="">
+</property>
+</properties>
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/serial-tes-1-s1-serial-first-fails-in-body/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  serial.spec.ts:3:1 › tes-1.s1 serial first fails in body ─────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      2 | test.describe.configure({ mode: "serial" });
+      3 | test("tes-1.s1 serial first fails in body", async () => {
+    > 4 |   expect(1).toBe(2);
+        |             ^
+      5 | });
+      6 | test("tes-1.s2 serial second does not run", async () => {});
+      7 |
+        at /work/pw/tests/serial.spec.ts:4:13
+
+    Error Context: ../test-results/serial-tes-1-s1-serial-first-fails-in-body/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.s2 serial second does not run" classname="serial.spec.ts">
+<properties>
+<property name="serial" value="">
+</property>
+</properties>
+<skipped>
+</skipped>
+</testcase>
+</testsuite>
+<testsuite name="worker_fixture.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.w1 worker fixture throws" classname="worker_fixture.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/worker_fixture-tes-1-w1-worker-fixture-throws/error-context.md]]
+]]>
+</system-out>
+<error message="worker fixture" type="Error">
+<![CDATA[  worker_fixture.spec.ts:8:1 › tes-1.w1 worker fixture throws ──────────────────────────────────────
+
+    Error: worker fixture
+
+      2 | const test = base.extend<{}, { w: void }>({
+      3 |   w: [async ({}, use) => {
+    > 4 |     throw new Error("worker fixture");
+        |           ^
+      5 |     await use();
+      6 |   }, { scope: "worker" }],
+      7 | });
+        at Object._test.test.extend.w.scope (/work/pw/tests/worker_fixture.spec.ts:4:11)
+
+    Error Context: ../test-results/worker_fixture-tes-1-w1-worker-fixture-throws/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+<testsuite name="worker_teardown.spec.ts" timestamp="2026-12-15T16:15:37.206Z" hostname="" tests="2" failures="0" skipped="0" time="0.001" errors="0">
+<testcase name="tes-1.w2 body passes and worker fixture teardown throws" classname="worker_teardown.spec.ts" time="0.001">
+</testcase>
+<testcase name="tes-1.w3 second test in the same file" classname="worker_teardown.spec.ts" time="0">
+</testcase>
+</testsuite>
+</testsuites>

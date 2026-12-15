@@ -1,47 +1,42 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="5" skipped="0" tests="5" time="0.020" timestamp="2026-12-15T14:53:01.111892+01:00" hostname=""><testcase classname="test_unit.UnitTear" name="test_tes_1_u1_unittest_teardown" time="0.000"><failure message="RuntimeError: tearDown exploded">self = &lt;test_unit.UnitTear testMethod=test_tes_1_u1_unittest_teardown&gt;
-
-    def tearDown(self):
-&gt;       raise RuntimeError("tearDown exploded")
-E       RuntimeError: tearDown exploded
-
-test_unit.py:5: RuntimeError</failure></testcase><testcase classname="test_unit.UnitCleanup" name="test_tes_1_u2_unittest_cleanup" time="0.000"><failure message="RuntimeError: cleanup exploded">def clean():
-&gt;       raise RuntimeError("cleanup exploded")
-E       RuntimeError: cleanup exploded
-
-test_unit.py:12: RuntimeError</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u3_unittest_body_key_error" time="0.000"><failure message="KeyError: 'x'">self = &lt;test_unit.UnitBody testMethod=test_tes_1_u3_unittest_body_key_error&gt;
-
-    def test_tes_1_u3_unittest_body_key_error(self):
-&gt;       {}["x"]
-E       KeyError: 'x'
-
-test_unit.py:17: KeyError</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u4_unittest_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">self = &lt;test_unit.UnitBody testMethod=test_tes_1_u4_unittest_assert_equal&gt;
-
-    def test_tes_1_u4_unittest_assert_equal(self):
-&gt;       self.assertEqual(1, 2)
-E       AssertionError: 1 != 2
-
-test_unit.py:19: AssertionError</failure></testcase><testcase classname="test_unit" name="test_tes_1_u5_decorated" time="0.000"><failure message="KeyError: 'x'">def test_tes_1_u5_decorated():
-        import functools
-        def deco(f):
-            @functools.wraps(f)
-            def wrapper(*a, **k):
-                return f(*a, **k)
-            return wrapper
-        @deco
-        def inner():
-            {}["x"]
-&gt;       inner()
-
-test_unit.py:31: 
-_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="16" skipped="0" tests="18" time="0.052" timestamp="2026-12-15T17:16:43.961051+01:00" hostname=""><testcase classname="test_unit.UnitTear" name="test_tes_1_u1_unittest_teardown" time="0.000"><failure message="RuntimeError: tearDown exploded">test_unit.py:6: in tearDown
+    raise RuntimeError("tearDown exploded")
+E   RuntimeError: tearDown exploded</failure></testcase><testcase classname="test_unit.UnitCleanup" name="test_tes_1_u2_unittest_cleanup" time="0.000"><failure message="RuntimeError: cleanup exploded">test_unit.py:13: in clean
+    raise RuntimeError("cleanup exploded")
+E   RuntimeError: cleanup exploded</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u3_unittest_body_key_error" time="0.000"><failure message="KeyError: 'x'">test_unit.py:18: in test_tes_1_u3_unittest_body_key_error
+    {}["x"]
+E   KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitBody" name="test_tes_1_u4_unittest_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">test_unit.py:20: in test_tes_1_u4_unittest_assert_equal
+    self.assertEqual(1, 2)
+E   AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit" name="test_tes_1_u5_decorated" time="0.000"><failure message="KeyError: 'x'">test_unit.py:31: in test_tes_1_u5_decorated
+    inner()
 test_unit.py:26: in wrapper
     return f(*a, **k)
            ^^^^^^^^^^
-_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
-
-    @deco
-    def inner():
-&gt;       {}["x"]
-E       KeyError: 'x'
-
-test_unit.py:30: KeyError</failure></testcase></testsuite></testsuites>
+test_unit.py:30: in inner
+    {}["x"]
+E   KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitSetUpTear" name="test_tes_1_u6_setup_and_teardown_both" time="0.000"><failure message="RuntimeError: setUp exploded again">test_unit.py:35: in setUp
+    raise RuntimeError("setUp exploded again")
+E   RuntimeError: setUp exploded again</failure></testcase><testcase classname="test_unit.UnitBodyAndCleanup" name="test_tes_1_u7_body_fails_and_cleanup_fails" time="0.000"><failure message="AssertionError: 1 != 2">test_unit.py:46: in test_tes_1_u7_body_fails_and_cleanup_fails
+    self.assertEqual(1, 2)
+E   AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit.UnitBodyAndCleanup" name="test_tes_1_u7_body_fails_and_cleanup_fails" time="0.000"><error message="failed on teardown with &quot;RuntimeError: cleanup after failing body&quot;">test_unit.py:44: in clean
+    raise RuntimeError("cleanup after failing body")
+E   RuntimeError: cleanup after failing body</error></testcase><testcase classname="test_unit.UnitAsyncSetup" name="test_tes_1_u8_async_setup" time="0.002"><failure message="RuntimeError: asyncSetUp exploded">test_unit.py:50: in asyncSetUp
+    raise RuntimeError("asyncSetUp exploded")
+E   RuntimeError: asyncSetUp exploded</failure></testcase><testcase classname="test_unit.UnitAsyncBody" name="test_tes_1_u9_async_body" time="0.001"><failure message="AssertionError: 1 != 2">test_unit.py:57: in test_tes_1_u9_async_body
+    self.assertEqual(1, 2)
+E   AssertionError: 1 != 2</failure></testcase><testcase classname="test_unit.UnitAsyncTear" name="test_tes_1_u10_async_teardown" time="0.001"><failure message="RuntimeError: asyncTearDown exploded">test_unit.py:61: in asyncTearDown
+    raise RuntimeError("asyncTearDown exploded")
+E   RuntimeError: asyncTearDown exploded</failure></testcase><testcase classname="test_unit.UnitPatched" name="test_tes_1_u11_mock_patch_decorated" time="0.000"><failure message="KeyError: 'x'">test_unit.py:68: in test_tes_1_u11_mock_patch_decorated
+    {}["x"]
+E   KeyError: 'x'</failure></testcase><testcase classname="test_unit.UnitSubTest" name="test_tes_1_u12_subtest" time="0.002"><failure message="AssertionError: 0 != 5">test_unit.py:74: in test_tes_1_u12_subtest
+    self.assertEqual(i, 5)
+E   AssertionError: 0 != 5</failure><failure message="AssertionError: 1 != 5">test_unit.py:74: in test_tes_1_u12_subtest
+    self.assertEqual(i, 5)
+E   AssertionError: 1 != 5</failure></testcase><testcase classname="test_unit.UnitCleanupBodyPasses" name="test_tes_1_u13_body_passes_cleanup_raises" time="0.000"><failure message="RuntimeError: cleanup method exploded">test_unit.py:80: in cleanup_method
+    raise RuntimeError("cleanup method exploded")
+E   RuntimeError: cleanup method exploded</failure></testcase><testcase classname="test_unit.UnitHelperInSetUp" name="test_tes_1_u14_setup_calls_helper" time="0.000"><failure message="RuntimeError: helper in setUp">test_unit.py:86: in setUp
+    self.helper()
+test_unit.py:88: in helper
+    raise RuntimeError("helper in setUp")
+E   RuntimeError: helper in setUp</failure></testcase><testcase classname="test_unit.UnitNamedLikeTest" name="test_tes_1_u15_x" time="0.000"><failure message="RuntimeError: setUp in a class whose test is named setUp-like">test_unit.py:94: in setUp
+    raise RuntimeError("setUp in a class whose test is named setUp-like")
+E   RuntimeError: setUp in a class whose test is named setUp-like</failure></testcase></testsuite></testsuites>

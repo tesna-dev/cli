@@ -1,8 +1,8 @@
-<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="1.034571">
-<testsuite name="retry.spec.ts" timestamp="2026-12-15T13:55:46.308Z" hostname="" tests="2" failures="1" skipped="0" time="0.004" errors="0">
-<testcase name="tes-1.r1 passes on the second attempt" classname="retry.spec.ts" time="0.002">
-<failure message="retry.spec.ts:2:5 tes-1.r1 passes on the second attempt" type="FAILURE">
-<![CDATA[  retry.spec.ts:2:5 › tes-1.r1 passes on the second attempt ────────────────────────────────────────
+<testsuites id="" name="" tests="3" failures="2" skipped="0" errors="0" time="1.192304">
+<testsuite name="retries.spec.ts" timestamp="2026-12-15T16:14:48.017Z" hostname="" tests="3" failures="2" skipped="0" time="0.004" errors="0">
+<testcase name="tes-1.r1 passes on the second attempt" classname="retries.spec.ts" time="0.003">
+<failure message="retries.spec.ts:2:5 tes-1.r1 passes on the second attempt" type="FAILURE">
+<![CDATA[  retries.spec.ts:2:5 › tes-1.r1 passes on the second attempt ──────────────────────────────────────
 
     Error: expect(received).toBeGreaterThan(expected)
 
@@ -14,13 +14,29 @@
     > 3 |   expect(test.info().retry).toBeGreaterThan(0);
         |                             ^
       4 | });
-      5 | test("tes-1.r2 always passes", async () => {
-      6 |   expect(1).toBe(1);
-        at /work/pwretry158/tests/retry.spec.ts:3:29
+      5 | test("tes-1.r2 always passes", async () => {});
+      6 | test("tes-1.r3 hook fails first and body fails later", async () => {
+        at /work/pw/tests/retries.spec.ts:3:29
 ]]>
 </failure>
 </testcase>
-<testcase name="tes-1.r2 always passes" classname="retry.spec.ts" time="0.002">
+<testcase name="tes-1.r2 always passes" classname="retries.spec.ts" time="0.001">
+</testcase>
+<testcase name="tes-1.r3 hook fails first and body fails later" classname="retries.spec.ts" time="0">
+<failure message="retries.spec.ts:6:5 tes-1.r3 hook fails first and body fails later" type="FAILURE">
+<![CDATA[  retries.spec.ts:6:5 › tes-1.r3 hook fails first and body fails later ─────────────────────────────
+
+    Error: first attempt hook
+
+       8 | });
+       9 | test.beforeEach(() => {
+    > 10 |   if (test.info().title.startsWith("tes-1.r3") && test.info().retry === 0) throw new Error("first attempt hook");
+         |                                                                                  ^
+      11 | });
+      12 |
+        at /work/pw/tests/retries.spec.ts:10:82
+]]>
+</failure>
 </testcase>
 </testsuite>
 </testsuites>

@@ -1,0 +1,82 @@
+<testsuites id="" name="" tests="4" failures="4" skipped="0" errors="0" time="2.515863">
+<testsuite name="multi.spec.ts" timestamp="2026-12-15T16:14:50.638Z" hostname="one" tests="2" failures="2" skipped="0" time="0.006" errors="0">
+<testcase name="tes-1.m1 body fails in both projects" classname="multi.spec.ts" time="0.003">
+<failure message="multi.spec.ts:5:5 tes-1.m1 body fails in both projects" type="FAILURE">
+<![CDATA[  [one] › multi.spec.ts:5:5 › tes-1.m1 body fails in both projects ─────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      4 | });
+      5 | test("tes-1.m1 body fails in both projects", async () => {
+    > 6 |   expect(1).toBe(2);
+        |             ^
+      7 | });
+      8 | test("tes-1.m2 body fails in one, hook in the other", async () => {
+      9 |   expect(1).toBe(2);
+        at /work/pw/tests/multi.spec.ts:6:13
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.m2 body fails in one, hook in the other" classname="multi.spec.ts" time="0.003">
+<failure message="multi.spec.ts:8:5 tes-1.m2 body fails in one, hook in the other" type="FAILURE">
+<![CDATA[  [one] › multi.spec.ts:8:5 › tes-1.m2 body fails in one, hook in the other ────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       7 | });
+       8 | test("tes-1.m2 body fails in one, hook in the other", async () => {
+    >  9 |   expect(1).toBe(2);
+         |             ^
+      10 | });
+      11 |
+        at /work/pw/tests/multi.spec.ts:9:13
+]]>
+</failure>
+</testcase>
+</testsuite>
+<testsuite name="multi.spec.ts" timestamp="2026-12-15T16:14:50.638Z" hostname="two" tests="2" failures="2" skipped="0" time="0.005" errors="0">
+<testcase name="tes-1.m1 body fails in both projects" classname="multi.spec.ts" time="0.003">
+<failure message="multi.spec.ts:5:5 tes-1.m1 body fails in both projects" type="FAILURE">
+<![CDATA[  [two] › multi.spec.ts:5:5 › tes-1.m1 body fails in both projects ─────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      4 | });
+      5 | test("tes-1.m1 body fails in both projects", async () => {
+    > 6 |   expect(1).toBe(2);
+        |             ^
+      7 | });
+      8 | test("tes-1.m2 body fails in one, hook in the other", async () => {
+      9 |   expect(1).toBe(2);
+        at /work/pw/tests/multi.spec.ts:6:13
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.m2 body fails in one, hook in the other" classname="multi.spec.ts" time="0.002">
+<failure message="multi.spec.ts:8:5 tes-1.m2 body fails in one, hook in the other" type="FAILURE">
+<![CDATA[  [two] › multi.spec.ts:8:5 › tes-1.m2 body fails in one, hook in the other ────────────────────────
+
+    Error: hook only in project two
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | test.beforeEach(({}, info) => {
+    > 3 |   if (info.project.name === "two" && info.title.startsWith("tes-1.m2")) throw new Error("hook only in project two");
+        |                                                                               ^
+      4 | });
+      5 | test("tes-1.m1 body fails in both projects", async () => {
+      6 |   expect(1).toBe(2);
+        at /work/pw/tests/multi.spec.ts:3:79
+]]>
+</failure>
+</testcase>
+</testsuite>
+</testsuites>

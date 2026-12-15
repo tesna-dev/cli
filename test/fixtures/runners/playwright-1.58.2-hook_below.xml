@@ -1,19 +1,19 @@
-<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="2.10239">
-<testsuite name="hook_below.spec.ts" timestamp="2026-12-15T14:46:21.837Z" hostname="" tests="1" failures="1" skipped="0" time="1.507" errors="0">
-<testcase name="tes-1.h9 beforeEach test timeout declared below the test" classname="hook_below.spec.ts" time="1.507">
-<failure message="hook_below.spec.ts:3:5 tes-1.h9 beforeEach test timeout declared below the test" type="FAILURE">
-<![CDATA[  hook_below.spec.ts:3:5 › tes-1.h9 beforeEach test timeout declared below the test ────────────────
+<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="2.6463829999999997">
+<testsuite name="hooks_below.spec.ts" timestamp="2026-12-15T16:14:14.034Z" hostname="" tests="1" failures="1" skipped="0" time="2.004" errors="0">
+<testcase name="tes-1.h9 beforeEach test timeout declared below the test" classname="hooks_below.spec.ts" time="2.004">
+<failure message="hooks_below.spec.ts:2:5 tes-1.h9 beforeEach test timeout declared below the test" type="FAILURE">
+<![CDATA[  hooks_below.spec.ts:2:5 › tes-1.h9 beforeEach test timeout declared below the test ───────────────
 
-    Test timeout of 1500ms exceeded while running "beforeEach" hook.
+    Test timeout of 2000ms exceeded while running "beforeEach" hook.
 
-      3 | test("tes-1.h9 beforeEach test timeout declared below the test", async () => {});
-      4 |
-    > 5 | test.beforeEach(async () => {
+      1 | import { test, expect } from "@playwright/test";
+      2 | test("tes-1.h9 beforeEach test timeout declared below the test", async () => {});
+    > 3 | test.beforeEach(async () => {
         |      ^
-      6 |   await new Promise((r) => setTimeout(r, 5000));
-      7 | });
-      8 |
-        at /work/pwold/tests/hook_below.spec.ts:5:6
+      4 |   await new Promise((r) => setTimeout(r, 5000));
+      5 | });
+      6 |
+        at /work/pw/tests/hooks_below.spec.ts:3:6
 ]]>
 </failure>
 </testcase>

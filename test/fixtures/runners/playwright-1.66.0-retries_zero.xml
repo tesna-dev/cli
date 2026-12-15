@@ -1,13 +1,13 @@
-<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="0.471693">
-<testsuite name="retry.spec.ts" timestamp="2026-12-15T13:55:43.177Z" hostname="" tests="2" failures="1" skipped="0" time="0.006" errors="0">
-<testcase name="tes-1.r1 passes on the second attempt" classname="retry.spec.ts" time="0.003">
+<testsuites id="" name="" tests="3" failures="1" skipped="0" errors="1" time="0.47612600000000005">
+<testsuite name="retries.spec.ts" timestamp="2026-12-15T16:15:48.306Z" hostname="" tests="3" failures="1" skipped="0" time="0.004" errors="1">
+<testcase name="tes-1.r1 passes on the second attempt" classname="retries.spec.ts" time="0.003">
 <system-out>
 <![CDATA[
-[[ATTACHMENT|../test-results/retry-tes-1-r1-passes-on-the-second-attempt/error-context.md]]
+[[ATTACHMENT|../pw166/test-results/retries-tes-1-r1-passes-on-the-second-attempt/error-context.md]]
 ]]>
 </system-out>
 <failure message="expect(received).toBeGreaterThan(expected)" type="expect.toBeGreaterThan">
-<![CDATA[  retry.spec.ts:2:1 › tes-1.r1 passes on the second attempt ────────────────────────────────────────
+<![CDATA[  retries.spec.ts:2:1 › tes-1.r1 passes on the second attempt ──────────────────────────────────────
 
     Error: expect(received).toBeGreaterThan(expected)
 
@@ -19,15 +19,38 @@
     > 3 |   expect(test.info().retry).toBeGreaterThan(0);
         |                             ^
       4 | });
-      5 | test("tes-1.r2 always passes", async () => {
-      6 |   expect(1).toBe(1);
-        at /work/pwretry166/tests/retry.spec.ts:3:29
+      5 | test("tes-1.r2 always passes", async () => {});
+      6 | test("tes-1.r3 hook fails first and body fails later", async () => {
+        at /work/pw/tests/retries.spec.ts:3:29
 
-    Error Context: ../test-results/retry-tes-1-r1-passes-on-the-second-attempt/error-context.md
+    Error Context: ../test-results/retries-tes-1-r1-passes-on-the-second-attempt/error-context.md
 ]]>
 </failure>
 </testcase>
-<testcase name="tes-1.r2 always passes" classname="retry.spec.ts" time="0.003">
+<testcase name="tes-1.r2 always passes" classname="retries.spec.ts" time="0.001">
+</testcase>
+<testcase name="tes-1.r3 hook fails first and body fails later" classname="retries.spec.ts" time="0">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../pw166/test-results/retries-tes-1-r3-hook-fails-first-and-body-fails-later/error-context.md]]
+]]>
+</system-out>
+<error message="first attempt hook" type="Error">
+<![CDATA[  retries.spec.ts:6:1 › tes-1.r3 hook fails first and body fails later ─────────────────────────────
+
+    Error: first attempt hook
+
+       8 | });
+       9 | test.beforeEach(() => {
+    > 10 |   if (test.info().title.startsWith("tes-1.r3") && test.info().retry === 0) throw new Error("first attempt hook");
+         |                                                                                  ^
+      11 | });
+      12 |
+        at /work/pw/tests/retries.spec.ts:10:82
+
+    Error Context: ../test-results/retries-tes-1-r3-hook-fails-first-and-body-fails-later/error-context.md
+]]>
+</error>
 </testcase>
 </testsuite>
 </testsuites>

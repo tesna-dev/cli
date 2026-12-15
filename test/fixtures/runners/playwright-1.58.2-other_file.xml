@@ -1,142 +1,168 @@
-<testsuites id="" name="" tests="7" failures="7" skipped="0" errors="0" time="6.547428">
-<testsuite name="other_file.spec.ts" timestamp="2026-12-15T14:46:14.576Z" hostname="" tests="7" failures="7" skipped="0" time="2.289" errors="0">
+<testsuites id="" name="" tests="8" failures="8" skipped="0" errors="0" time="6.316088">
+<testsuite name="other_file.spec.ts" timestamp="2026-12-15T16:14:21.052Z" hostname="" tests="8" failures="8" skipped="0" time="2.02" errors="0">
 <testcase name="tes-1.o1 assertion in a fixture in another file" classname="other_file.spec.ts" time="0.003">
-<failure message="other_file.spec.ts:8:5 tes-1.o1 assertion in a fixture in another file" type="FAILURE">
-<![CDATA[  other_file.spec.ts:8:5 › tes-1.o1 assertion in a fixture in another file ─────────────────────────
+<failure message="other_file.spec.ts:6:5 tes-1.o1 assertion in a fixture in another file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:6:5 › tes-1.o1 assertion in a fixture in another file ─────────────────────────
 
-    Error: expect(received).toBe(expected) // Object.is equality
+    Error: fixture in another file
+
+    expect(received).toBe(expected) // Object.is equality
 
     Expected: 2
     Received: 1
 
-       at fixtures.ts:4
+       at fx.ts:4
 
-      2 | export const test = base.extend<{ ready: void; lateAssert: void; lateClick: void; lateSlow: void }>({
-      3 |   ready: async ({}, use) => {
-    > 4 |     expect(1).toBe(2);
-        |               ^
+      2 | export const test = base.extend<{ broken: void; slowfix: void; aftbroken: void }>({
+      3 |   broken: async ({}, use) => {
+    > 4 |     expect(1, "fixture in another file").toBe(2);
+        |                                          ^
       5 |     await use();
       6 |   },
-      7 |
-        at Object.ready (/work/pwold/tests/fixtures.ts:4:15)
+      7 |   slowfix: async ({}, use) => {
+        at Object.broken (/work/pw/tests/fx.ts:4:42)
 ]]>
 </failure>
 </testcase>
-<testcase name="tes-1.o2 assertion in a helper in another file" classname="other_file.spec.ts" time="0.003">
-<failure message="other_file.spec.ts:10:5 tes-1.o2 assertion in a helper in another file" type="FAILURE">
-<![CDATA[  other_file.spec.ts:10:5 › tes-1.o2 assertion in a helper in another file ─────────────────────────
+<testcase name="tes-1.o2 assertion in a helper in another file" classname="other_file.spec.ts" time="0.002">
+<failure message="other_file.spec.ts:7:5 tes-1.o2 assertion in a helper in another file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:7:5 › tes-1.o2 assertion in a helper in another file ──────────────────────────
 
-    Error: expect(received).toBe(expected) // Object.is equality
+    Error: helper in another file
+
+    expect(received).toBe(expected) // Object.is equality
 
     Expected: 2
     Received: 1
 
-       at fixtures.ts:62
+       at fx.ts:18
 
-      60 | });
-      61 | export async function expectReady() {
-    > 62 |   expect(1).toBe(2);
-         |             ^
-      63 | }
-      64 |
-        at expectReady (/work/pwold/tests/fixtures.ts:62:13)
-        at /work/pwold/tests/other_file.spec.ts:11:20
+      16 | export { expect };
+      17 | export async function helperExpect() {
+    > 18 |   expect(1, "helper in another file").toBe(2);
+         |                                       ^
+      19 | }
+      20 | export class Page1 {
+      21 |   async open() {
+        at helperExpect (/work/pw/tests/fx.ts:18:39)
+        at /work/pw/tests/other_file.spec.ts:8:21
 ]]>
 </failure>
 </testcase>
 <testcase name="tes-1.o3 assertion in a helper above in the same file" classname="other_file.spec.ts" time="0.003">
-<failure message="other_file.spec.ts:14:5 tes-1.o3 assertion in a helper above in the same file" type="FAILURE">
-<![CDATA[  other_file.spec.ts:14:5 › tes-1.o3 assertion in a helper above in the same file ──────────────────
+<failure message="other_file.spec.ts:10:5 tes-1.o3 assertion in a helper above in the same file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:10:5 › tes-1.o3 assertion in a helper above in the same file ──────────────────
 
-    Error: expect(received).toBe(expected) // Object.is equality
+    Error: helper above
 
-    Expected: 2
-    Received: 1
-
-      3 |
-      4 | async function sameFileHelper() {
-    > 5 |   expect(1).toBe(2);
-        |             ^
-      6 | }
-      7 |
-      8 | test("tes-1.o1 assertion in a fixture in another file", async ({ ready }) => {});
-        at sameFileHelper (/work/pwold/tests/other_file.spec.ts:5:13)
-        at /work/pwold/tests/other_file.spec.ts:15:9
-]]>
-</failure>
-</testcase>
-<testcase name="tes-1.o4 assertion in a fixture below the test line" classname="other_file.spec.ts" time="0.003">
-<failure message="other_file.spec.ts:18:5 tes-1.o4 assertion in a fixture below the test line" type="FAILURE">
-<![CDATA[  other_file.spec.ts:18:5 › tes-1.o4 assertion in a fixture below the test line ────────────────────
-
-    Error: expect(received).toBe(expected) // Object.is equality
+    expect(received).toBe(expected) // Object.is equality
 
     Expected: 2
     Received: 1
 
-       at fixtures.ts:48
-
-      46 |
-      47 |   lateAssert: async ({}, use) => {
-    > 48 |     expect(1).toBe(2);
-         |               ^
-      49 |     await use();
-      50 |   },
-      51 |   lateClick: async ({ page }, use) => {
-        at Object.lateAssert (/work/pwold/tests/fixtures.ts:48:15)
+      2 | import { chromium } from "@playwright/test";
+      3 | async function helperAbove() {
+    > 4 |   expect(1, "helper above").toBe(2);
+        |                             ^
+      5 | }
+      6 | test("tes-1.o1 assertion in a fixture in another file", async ({ broken }) => {});
+      7 | test("tes-1.o2 assertion in a helper in another file", async () => {
+        at helperAbove (/work/pw/tests/other_file.spec.ts:4:29)
+        at /work/pw/tests/other_file.spec.ts:11:9
 ]]>
 </failure>
 </testcase>
-<testcase name="tes-1.o5 click timeout in a fixture below the test line" classname="other_file.spec.ts" time="0.48">
-<failure message="other_file.spec.ts:20:5 tes-1.o5 click timeout in a fixture below the test line" type="FAILURE">
-<![CDATA[  other_file.spec.ts:20:5 › tes-1.o5 click timeout in a fixture below the test line ────────────────
+<testcase name="tes-1.o4 timeout in a fixture in another file" classname="other_file.spec.ts" time="2.003">
+<failure message="other_file.spec.ts:13:5 tes-1.o4 timeout in a fixture in another file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:13:5 › tes-1.o4 timeout in a fixture in another file ──────────────────────────
 
-    TimeoutError: page.click: Timeout 400ms exceeded.
-    Call log:
-      - waiting for locator('#missing')
-
-
-       at fixtures.ts:53
-
-      51 |   lateClick: async ({ page }, use) => {
-      52 |     await page.setContent("<p>x</p>");
-    > 53 |     await page.click("#missing");
-         |                ^
-      54 |     await use();
-      55 |   },
-      56 |   lateSlow: async ({}, use) => {
-        at Object.lateClick (/work/pwold/tests/fixtures.ts:53:16)
-
-    Error Context: ../test-results/other_file-tes-1-o5-click--72cfc-fixture-below-the-test-line/error-context.md
-]]>
-</failure>
-<system-out>
-<![CDATA[
-[[ATTACHMENT|../test-results/other_file-tes-1-o5-click--72cfc-fixture-below-the-test-line/error-context.md]]
-]]>
-</system-out>
-</testcase>
-<testcase name="tes-1.o6 test timeout in a fixture below the test line" classname="other_file.spec.ts" time="1.505">
-<failure message="other_file.spec.ts:22:5 tes-1.o6 test timeout in a fixture below the test line" type="FAILURE">
-<![CDATA[  other_file.spec.ts:22:5 › tes-1.o6 test timeout in a fixture below the test line ─────────────────
-
-    Test timeout of 1500ms exceeded while setting up "lateSlow".
+    Test timeout of 2000ms exceeded while setting up "slowfix".
 ]]>
 </failure>
 </testcase>
-<testcase name="tes-1.o7 browser launch timeout in the body" classname="other_file.spec.ts" time="0.292">
-<failure message="other_file.spec.ts:24:5 tes-1.o7 browser launch timeout in the body" type="FAILURE">
-<![CDATA[  other_file.spec.ts:24:5 › tes-1.o7 browser launch timeout in the body ────────────────────────────
+<testcase name="tes-1.o5 teardown throw in a fixture in another file" classname="other_file.spec.ts" time="0.001">
+<failure message="other_file.spec.ts:14:5 tes-1.o5 teardown throw in a fixture in another file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:14:5 › tes-1.o5 teardown throw in a fixture in another file ───────────────────
 
-    TimeoutError: browserType.launch: Timeout 1ms exceeded.
+    Error: teardown of fixture in another file
 
-      23 |
-      24 | test("tes-1.o7 browser launch timeout in the body", async () => {
-    > 25 |   await chromium.launch({ timeout: 1, executablePath: "/nonexistent/chrome" });
-         |                  ^
-      26 | });
-      27 |
-        at /work/pwold/tests/other_file.spec.ts:25:18
+       at fx.ts:13
+
+      11 |   aftbroken: async ({}, use) => {
+      12 |     await use();
+    > 13 |     throw new Error("teardown of fixture in another file");
+         |           ^
+      14 |   },
+      15 | });
+      16 | export { expect };
+        at Object.aftbroken (/work/pw/tests/fx.ts:13:11)
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.o6 page object in another file" classname="other_file.spec.ts" time="0.003">
+<failure message="other_file.spec.ts:15:5 tes-1.o6 page object in another file" type="FAILURE">
+<![CDATA[  other_file.spec.ts:15:5 › tes-1.o6 page object in another file ───────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: "b"
+    Received: "a"
+
+       at fx.ts:22
+
+      20 | export class Page1 {
+      21 |   async open() {
+    > 22 |     expect("a").toBe("b");
+         |                 ^
+      23 |   }
+      24 | }
+      25 |
+        at Page1.open (/work/pw/tests/fx.ts:22:17)
+        at /work/pw/tests/other_file.spec.ts:16:21
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.o8 named callback above the test" classname="other_file.spec.ts" time="0.002">
+<failure message="other_file.spec.ts:21:5 tes-1.o8 named callback above the test" type="FAILURE">
+<![CDATA[  other_file.spec.ts:21:5 › tes-1.o8 named callback above the test ─────────────────────────────────
+
+    Error: named callback
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      17 | });
+      18 | const named = async () => {
+    > 19 |   expect(1, "named callback").toBe(2);
+         |                               ^
+      20 | };
+      21 | test("tes-1.o8 named callback above the test", named);
+      22 | async function namedDecl() {
+        at named (/work/pw/tests/other_file.spec.ts:19:31)
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.o9 named function declaration" classname="other_file.spec.ts" time="0.003">
+<failure message="other_file.spec.ts:25:5 tes-1.o9 named function declaration" type="FAILURE">
+<![CDATA[  other_file.spec.ts:25:5 › tes-1.o9 named function declaration ────────────────────────────────────
+
+    Error: named decl
+
+    expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      21 | test("tes-1.o8 named callback above the test", named);
+      22 | async function namedDecl() {
+    > 23 |   expect(1, "named decl").toBe(2);
+         |                           ^
+      24 | }
+      25 | test("tes-1.o9 named function declaration", namedDecl);
+      26 |
+        at namedDecl (/work/pw/tests/other_file.spec.ts:23:27)
 ]]>
 </failure>
 </testcase>

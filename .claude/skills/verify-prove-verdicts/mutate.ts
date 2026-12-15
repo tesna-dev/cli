@@ -8,7 +8,6 @@ import { parseJUnit } from "../../../src/prove.ts";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: string }[] = [
-  { breaks: "an error that no runner reads counts as a failed check again", file: "src/prove.ts", from: ": (read() ?? rules.error)", to: ': (read() ?? "failed")' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
   { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || REFUSED.test(failure.text)", to: "" },
   { breaks: "WebKit's refused connection on Linux and Windows, written as a failure, counts as a failed check", file: "src/prove.ts", from: "page\\.goto: Could(?: not|n't) connect/", to: "page\\.goto: Could not connect to (?:the )?server/" },
@@ -69,28 +68,42 @@ const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: 
   { breaks: "the upload is never resent when the server does not know flaky", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (false && /proof/i.test(body.error ?? "")' },
   { breaks: "the upload is resent for any 400", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (res.status === 400', by: "test/airtight.test.ts" },
   { breaks: "pytest errors count as failures again", file: "src/prove.ts", from: 'name: "pytest", errorIsNoRun: true,', to: 'name: "pytest",' },
-  { breaks: "an error is not read for what raised it", file: "src/prove.ts", from: ": (read() ?? rules.error)", to: ": rules.error" },
-  { breaks: "a failure is not read for what raised it", file: "src/prove.ts", from: ': (read() ?? "failed")', to: ': "failed"' },
-  { breaks: "a fixture in another file reads as the test body", file: "src/prove.ts", from: 'return a === b || a.endsWith(`/${b}`);', to: "return true;" },
-  { breaks: "an error raised above the test reads as the test body", file: "src/prove.ts", from: "Number(raised[2]) >= Number(test[2])", to: "Number(raised[2]) >= 0" },
-  { breaks: "the stack is not read at all", file: "src/prove.ts", from: "if (raised && !(sameFile(raised[1], test[1])", to: "if (false && !(sameFile(raised![1], test[1])" },
-  { breaks: "an action timeout in the test body counts as a crash", file: "src/prove.ts", from: "|TimeoutError: (?!browserType\\.)", to: "" },
-  { breaks: "a browser launch that timed out reads as a failed check", file: "src/prove.ts", from: "TimeoutError: (?!browserType\\.)", to: "TimeoutError: " },
-  { breaks: "an AssertionError in the test body counts as a crash", file: "src/prove.ts", from: "AssertionError\\b|TimeoutError", to: "TimeoutError" },
-  { breaks: "a test timeout in the test body counts as a crash", file: "src/prove.ts", from: "|Test timeout of \\d+ms exceeded\\.$)/", to: ")/" },
-  { breaks: "a custom matcher in the test body counts as a crash", file: "src/prove.ts", from: '(first.startsWith("Error: ") && EXPECT_CALL.test(statement(inner)))', to: "false" },
-  { breaks: "an expect split over lines counts as a crash", file: "src/prove.ts", from: "/^\\s*\\./.test(rows[at][2]) ?", to: "false ?" },
-  { breaks: "a thrown error in the test body counts as a failed check", file: "src/prove.ts", from: 'EXPECT_CALL.test(statement(inner))) ? "failed" : "errored";', to: 'EXPECT_CALL.test(statement(inner))) ? "failed" : "failed";' },
-  { breaks: "a pytest import that cannot resolve inside the test counts as a failed check", file: "src/prove.ts", from: "IMPORT.test(message.trim()) ||", to: "" },
-  { breaks: "a pytest SyntaxError counts as a failed check", file: "src/prove.ts", from: "|| SYNTAX.test(message) ||", to: "||" },
-  { breaks: "a unittest setUp or tearDown that raises counts as a failed check", file: "src/prove.ts", from: "|| UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? \"\") ?", to: "?" },
-  { breaks: "a pytest exception inside a test counts as a crash", file: "src/prove.ts", from: 'UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "failed";', to: 'UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "errored";' },
+  { breaks: "an error that no runner reads counts as a failed check again", file: "src/prove.ts", from: "return read ?? fallback;", to: 'return read ?? "failed";' },
+  { breaks: "a failure with no facts and no reader reads as a crash", file: "src/prove.ts", from: "return read ?? fallback;", to: 'return read ?? "errored";' },
+  { breaks: "the facts of a test are ignored", file: "src/prove.ts", from: "if (seen) return seen.every", to: "if (false) return seen!.every" },
+  { breaks: "any fact reads as a failed check", file: "src/prove.ts", from: 'seen.every(([ran, raised]) => ran && raised) ? "failed" : "errored"', to: '"failed"' },
+  { breaks: "a body that passed and a hook that failed after it reads as a failed check", file: "src/prove.ts", from: "seen.every(([ran, raised]) => ran && raised)", to: "seen.every(([ran]) => ran)" },
+  { breaks: "an error before the body is a failed check when something outside the hooks also raised", file: "src/prove.ts", from: "seen.every(([ran, raised]) => ran && raised)", to: "seen.every(([, raised]) => raised)" },
+  { breaks: "one attempt that failed in the body is enough for a failed check", file: "src/prove.ts", from: "seen.every(([ran, raised]) => ran && raised)", to: "seen.some(([ran, raised]) => ran && raised)" },
+  { breaks: "the project is not part of the key a test is looked up by", file: "src/prove.ts", from: 'rules.facts.get([host, attr(m[1], "classname"), reported].join(SEP))', to: 'rules.facts.get(["", attr(m[1], "classname"), reported].join(SEP))' },
+  { breaks: "a test named with the project in front is not found in the facts", file: "src/prove.ts", from: "(host && reported.startsWith(`[${host}] `) ?", to: "(false ?" },
+  { breaks: "a Playwright failure with no facts counts as a failed check", file: "src/prove.ts", from: "? { advice: UNSEEN.playwright } : undefined);", to: "? undefined : undefined);" },
+  { breaks: "a pytest failure that starts in a hook counts as a failed check", file: "src/prove.ts", from: 'return starts === name.replace(/\\[[\\s\\S]*$/, "") ? "failed" : "errored";', to: 'return "failed";' },
+  { breaks: "a pytest failure that starts in the test counts as a crash", file: "src/prove.ts", from: 'return starts === name.replace(/\\[[\\s\\S]*$/, "") ? "failed" : "errored";', to: 'return "errored";' },
+  { breaks: "a parametrised pytest test is compared with its id", file: "src/prove.ts", from: 'name.replace(/\\[[\\s\\S]*$/, "")', to: "name" },
+  { breaks: "a pytest failure with no traceback entry to read counts as a failed check", file: "src/prove.ts", from: "if (starts === undefined) return { advice: UNSEEN.pytest };", to: 'if (starts === undefined) return "failed";' },
+  { breaks: "a pytest import that cannot resolve inside the test counts as a failed check", file: "src/prove.ts", from: "if (IMPORT.test(message.trim()) || SYNTAX.test(message)) return \"errored\";", to: "" },
+  { breaks: "a pytest SyntaxError counts as a failed check", file: "src/prove.ts", from: "IMPORT.test(message.trim()) || SYNTAX.test(message)", to: "IMPORT.test(message.trim())" },
+  { breaks: "a run again that sets its own Playwright retries keeps them", file: "src/prove.ts", from: '.replace(/\\s--retries(?:=\\S+|\\s+[^\\s-]\\S*)/g, "")', to: "", by: "test/rerun.test.ts" },
+  { breaks: "a run again does not reach Playwright named with a version", file: "src/prove.ts", from: "playwright(?:@[\\w.^~<>=*-]+)? test", to: "playwright test", by: "test/rerun.test.ts" },
+  { breaks: "the traceback style is not forced for pytest", file: "src/prove.ts", from: '...(runnersIn(template).some((r) => r.name === "pytest") ? { PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ") } : {}),', to: "", by: "test/proven-end-to-end.test.ts" },
+  { breaks: "the pytest options already in the environment are dropped", file: "src/prove.ts", from: "[process.env.PYTEST_ADDOPTS, \"--tb=short\"]", to: '["--tb=short"]', by: "test/proven-end-to-end.test.ts" },
+  { breaks: "a --tb in the pytest command keeps its style", file: "src/prove.ts", from: 'template.replace(PYTEST_TB, "--tb=short")', to: "template", by: "test/runners.test.ts" },
+  { breaks: "Playwright does not get the reporter", file: "src/prove.ts", from: "      PW_TEST_REPORTER: reporter,\n", to: "", by: "test/proven-end-to-end.test.ts" },
+  { breaks: "the facts file is never read", file: "src/prove.ts", from: 'const facts = parseFacts(await readFile(factsFile, "utf8").catch(() => "{}"));', to: "const facts = undefined;", by: "test/proven-end-to-end.test.ts" },
+  { breaks: "the reporter's folder is left behind", file: "src/prove.ts", from: "await rm(scratch, { recursive: true, force: true });", to: "", by: "test/prove.test.ts" },
+  { breaks: "when test files changed the runs again do not use all of them", file: "src/prove.ts", from: "if (changed.length) return { files: changed,", to: "if (false) return { files: changed,", by: "test/rerun.test.ts" },
+  { breaks: "a # inside a command hides a Tesna workflow", file: "src/prove.ts", from: 'text.replace(/^\\s*#.*$/gm, "")', to: 'text.replace(/(^|\\s)#.*$/gm, "$1")', by: "test/rerun.test.ts" },
+  { breaks: "the reporter does not tell an unfinished hook step from a finished one", file: "src/playwright-reporter.ts", from: "before.duration >= 0 && ", to: "", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter ignores errors inside the hooks before the body", file: "src/playwright-reporter.ts", from: "&& !within([before]).some((s) => s.error)", to: "", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter counts an error in a hook as an error from the body", file: "src/playwright-reporter.ts", from: "!owned.some((o) => same(o, e))", to: "true", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter counts only errors the steps do not show as the body's", file: "src/playwright-reporter.ts", from: "const owned = within(hooks)", to: "const owned = within(result.steps)", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter compares errors by message only", file: "src/playwright-reporter.ts", from: "a.message === b.message && a.stack === b.stack", to: "true", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter treats a test with no Before Hooks step as one that ran", file: "src/playwright-reporter.ts", from: "const ran = !!before && ", to: "const ran = !before || ", by: "test/playwright-reporter.test.ts" },
+  { breaks: "the reporter keeps only the last attempt of a test", file: "src/playwright-reporter.ts", from: "(this.seen[key] ??= []).push([ran, body]);", to: "this.seen[key] = [[ran, body]];", by: "test/playwright-reporter.test.ts" },
   { breaks: "the report of an earlier run stays in place for the next run", file: "src/prove.ts", from: "  await rm(junit, { force: true });\n", to: "" },
   { breaks: "a run again keeps the Playwright retries", file: "src/prove.ts", from: "again ? rerunCommand(template) : template", to: "template", by: "test/rerun.test.ts" },
-  { breaks: "a run again that sets its own Playwright retries keeps them", file: "src/prove.ts", from: '.replace(/\\s--retries(?:=|\\s+)\\d+/g, "")', to: "", by: "test/rerun.test.ts" },
-  { breaks: "when no test file changed the proven cases are not looked for in the tracked files", file: "src/prove.ts", from: "const pool = changed.length ? changed : tracked;", to: "const pool = changed;", by: "test/rerun.test.ts" },
   { breaks: "a test command without {files} is rerun", file: "src/prove.ts", from: 'if (!template.includes("{files}"))', to: "if (false)", by: "test/rerun.test.ts" },
-  { breaks: "a case whose key is not in a changed file is not rerun with the changed files", file: "src/prove.ts", from: "if (lost.length && changed.length) return", to: "if (false) return", by: "test/rerun.test.ts" },
   { breaks: "a case that was not rerun is settled on reruns it never had", file: "src/prove.ts", from: " || reruns.skip?.includes(v.test_key)", to: "", by: "test/rerun.test.ts" },
   { breaks: "the line that says why a case was not run again is dropped", file: "src/prove.ts", from: "if (plan.note) notes.push(plan.note);", to: "", by: "test/rerun.test.ts" },
   { breaks: "the failed run with the change is numbered from the wrong run", file: "src/prove.ts", from: "failed + 2} of", to: "failed + 1} of", by: "test/rerun.test.ts" },
@@ -123,6 +136,13 @@ function counterexamples() {
   }
 }
 
+const slicing = (process.env.MUTATE_SLICE ?? "0/1").match(/^(\d+)\/(\d+)$/);
+const [slice, slices] = slicing ? [Number(slicing[1]), Number(slicing[2])] : [NaN, NaN];
+if (!(Number.isInteger(slice) && Number.isInteger(slices) && slices > 0 && slice >= 0 && slice < slices) || !MUTATIONS.some((_, i) => i % slices === slice)) {
+  console.log(`MUTATE_SLICE=${process.env.MUTATE_SLICE} is not a slice: use k/n with whole numbers, 0 <= k < n (k counts from 0, so 6 slices are 0/6 to 5/6), and a slice that holds at least one break (there are ${MUTATIONS.length}).`);
+  process.exit(1);
+}
+
 const baseline = counterexamples();
 if (!baseline) {
   console.log("The check did not run to a verdict before any break was applied. Run node --test test/prove-verdicts.test.ts and fix that first.");
@@ -130,7 +150,6 @@ if (!baseline) {
 }
 console.log(`Baseline: ${[...baseline].filter(([, n]) => n > 0).map(([name, n]) => `${n} on "${name}"`).join(", ") || "every property holds"}\n`);
 let missed = 0;
-const [slice, slices] = (process.env.MUTATE_SLICE ?? "0/1").split("/").map(Number);
 for (const m of MUTATIONS.filter((_, i) => i % slices === slice)) {
   const path = join(root, m.file);
   const original = readFileSync(path, "utf8");

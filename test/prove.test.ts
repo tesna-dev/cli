@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
@@ -279,6 +280,21 @@ test("reads e2e's report from .e2e beside its config, and never an old one", asy
     assert.equal(other.size, 0);
     const unknown = await runTests(join(dir, "pkg"), `node ../fake.mjs junit.xml '${report('<error message="x"/>')}'`, [], true, undefined, junit);
     assert.equal(unknown.get("che-9.balance shows [web]"), "failed");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run gives Playwright its reporter in a folder of its own, which is removed afterwards, and leaves other runners' environment alone", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  try {
+    await writeFile(join(dir, "fake.mjs"), `import { existsSync, readFileSync, writeFileSync } from "node:fs";\nconst e = process.env;\nwriteFileSync(process.argv[2], JSON.stringify({ reporter: existsSync(e.PW_TEST_REPORTER) && readFileSync(e.PW_TEST_REPORTER, "utf8").includes("TesnaReporter"), path: e.PW_TEST_REPORTER, pytest: e.PYTEST_ADDOPTS ?? null }));\n`);
+    await runTests(dir, "node fake.mjs seen.json", [], true);
+    const seen = JSON.parse(await readFile(join(dir, "seen.json"), "utf8"));
+    assert.equal(seen.reporter, true);
+    assert.equal(seen.pytest, null);
+    assert.equal(existsSync(seen.path), false);
+    assert.equal(existsSync(join(seen.path, "..")), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

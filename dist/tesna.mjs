@@ -60,6 +60,41 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+
+// src/playwright-reporter.ts
+var REPORTER = `import { writeFileSync } from "node:fs";
+
+const SEP = "\\u0001";
+const above = (node, type) => {
+  for (let s = node.parent; s; s = s.parent) if (s.type === type) return s.title;
+  return "";
+};
+const within = (steps) => steps.flatMap((s) => [s, ...within(s.steps)]);
+const same = (a, b) => a.message === b.message && a.stack === b.stack;
+
+export default class TesnaReporter {
+  constructor() {
+    this.seen = {};
+  }
+  printsToStdio() {
+    return false;
+  }
+  onTestEnd(test, result) {
+    const hooks = result.steps.filter((s) => s.category === "hook");
+    const owned = within(hooks).flatMap((s) => (s.error ? [s.error] : []));
+    const before = hooks.find((h) => h.title === "Before Hooks");
+    const ran = !!before && before.duration >= 0 && !within([before]).some((s) => s.error);
+    const body = result.errors.some((e) => !owned.some((o) => same(o, e)));
+    const key = [above(test, "project"), above(test, "file"), test.titlePath().slice(3).join(" \\u203A ")].join(SEP);
+    (this.seen[key] ??= []).push([ran, body]);
+  }
+  onEnd() {
+    if (process.env.TESNA_PLAYWRIGHT_FACTS) writeFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, JSON.stringify(this.seen));
+  }
+}
+`;
+
+// src/prove.ts
 var exec = promisify(execFile);
 function parseYaml(text) {
   const out = {};
@@ -98,43 +133,36 @@ function failureText(body) {
 }
 var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
-var TEST_AT = /^(?:\[[^\]]*\] › )*(.+?):(\d+):\d+ › /;
-var STACK_AT = /^\s+at (?:async )?(?:.*? \()?(.+?):(\d+):\d+\)?\s*$/gm;
-var SOURCE_ROW = /^\s*(>)?\s*\d+ \| (.*)$/gm;
-var CHECK_LINE = /^(?:AssertionError\b|TimeoutError: (?!browserType\.)|Test timeout of \d+ms exceeded\.$)/;
-var EXPECT_CALL = /\bexpect(?:\.\w+)*\s*\([\s\S]*\)\s*\.\s*(?:not\s*\.\s*)?\w+\s*\(/;
-var sameFile = (stack, test) => {
-  const [a, b] = [stack, test].map((p) => p.replaceAll("\\", "/"));
-  return a === b || a.endsWith(`/${b}`);
+var UNSEEN = {
+  playwright: "Tesna could not see whether the body of this test ran, so it does not count this as a failed check. Run `playwright test` directly as `test:` in tesna.yaml so Tesna can see it.",
+  pytest: "Tesna could not read where this failure started, so it does not count this as a failed check. Tesna reads pytest's short traceback, which a plugin or a pytest option may have changed."
 };
-function statement(inner) {
-  const rows = [...inner.matchAll(SOURCE_ROW)];
-  const at = rows.findIndex((row) => row[1]);
-  if (at < 0)
-    return "";
-  return /^\s*\./.test(rows[at][2]) ? rows.slice(Math.max(0, at - 2), at + 1).map((row) => row[2]).join(`
-`) : rows[at][2];
+var SEP = "\x01";
+function parseFacts(text) {
+  const facts = new Map;
+  try {
+    for (const [key, attempts] of Object.entries(JSON.parse(text))) {
+      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && typeof a[0] === "boolean" && typeof a[1] === "boolean"))
+        facts.set(key, attempts);
+    }
+  } catch {}
+  return facts;
 }
-var playwrightReader = ({ inner }) => {
-  const lines = inner.trim().split(`
-`);
-  const test = lines[0].match(TEST_AT);
-  if (!test)
-    return;
-  const first = lines.slice(1).map((l) => l.trim()).find(Boolean) ?? "";
-  const raised = [...inner.matchAll(STACK_AT)].at(-1);
-  if (raised && !(sameFile(raised[1], test[1]) && Number(raised[2]) >= Number(test[2])))
-    return "errored";
-  return CHECK_LINE.test(first) || first.startsWith("Error: ") && EXPECT_CALL.test(statement(inner)) ? "failed" : "errored";
-};
+var PLAYWRIGHT_HEADER = /^(?:\[[^\]]*\] › )*.+?:\d+:\d+ › /;
+var playwrightReader = ({ inner }) => PLAYWRIGHT_HEADER.test(inner.trim().split(`
+`)[0]) ? { advice: UNSEEN.playwright } : undefined;
 var IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
 var SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
-var FIRST_DEF = /^\s*(?:async\s+)?def\s+(\w+)\s*\(/m;
-var UNITTEST_HOOK = /^(?:setUp|tearDown|asyncSetUp|asyncTearDown)$/;
-var pytestReader = ({ tag, type, message, inner }) => {
+var FIRST_ENTRY = /^\s*\S[^\n]*?:\d+: in (\S+)/;
+var pytestReader = ({ tag, type, message, inner, name }) => {
   if (tag !== "failure" || type !== "")
     return;
-  return IMPORT.test(message.trim()) || SYNTAX.test(message) || UNITTEST_HOOK.test(inner.match(FIRST_DEF)?.[1] ?? "") ? "errored" : "failed";
+  if (IMPORT.test(message.trim()) || SYNTAX.test(message))
+    return "errored";
+  const starts = inner.match(FIRST_ENTRY)?.[1];
+  if (starts === undefined)
+    return { advice: UNSEEN.pytest };
+  return starts === name.replace(/\[[\s\S]*$/, "") ? "failed" : "errored";
 };
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
@@ -143,6 +171,7 @@ function element(body, tag) {
 function parseJUnit(xml, failures, rules = { error: "errored" }) {
   const results = new Map;
   const attr = (tag, name) => unescapeXml(tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined) ?? "");
+  const suites = [...xml.matchAll(/<testsuite\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)].map((s) => ({ at: s.index, host: attr(s[1], "hostname") }));
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
@@ -150,10 +179,24 @@ function parseJUnit(xml, failures, rules = { error: "errored" }) {
     const failure = element(body, "failure");
     const error = element(body, "error");
     const found = failure ?? error;
-    const entry = found && { tag: failure ? "failure" : "error", type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner };
-    const read = () => rules.readers?.map((reader) => reader(entry)).find((o) => o !== undefined);
-    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : read() ?? "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : read() ?? rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
-    const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
+    const entry = found && { tag: failure ? "failure" : "error", type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner, name };
+    const host = suites.findLast((s) => s.at < m.index)?.host ?? "";
+    const reported = attr(m[1], "name");
+    const seen = rules.facts && (rules.facts.get([host, attr(m[1], "classname"), reported].join(SEP)) ?? (host && reported.startsWith(`[${host}] `) ? rules.facts.get([host, attr(m[1], "classname"), reported.slice(host.length + 3)].join(SEP)) : undefined));
+    let advice = "";
+    const decide = (fallback) => {
+      if (seen)
+        return seen.every(([ran, raised]) => ran && raised) ? "failed" : "errored";
+      const read = rules.readers?.map((reader) => reader(entry)).find((o) => o !== undefined);
+      if (typeof read === "object") {
+        advice = read.advice;
+        return "errored";
+      }
+      return read ?? fallback;
+    };
+    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : decide("failed") : error ? UNREACHABLE.test(error.text) ? "errored" : decide(rules.error) : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && (outcome === "failed" || outcome === "errored") ? [failureText(body), advice].filter(Boolean).join(`
+`) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
         continue;
@@ -341,28 +384,45 @@ function e2eReport(dir) {
       return;
   }
 }
+var PLAYWRIGHT_TEST = /(?<![\w-])playwright(?:@[\w.^~<>=*-]+)? test(?![\w-])/g;
 function rerunCommand(template) {
   if (!runnersIn(template).some((r) => r.retriesOff))
     return template;
-  return template.replace(/\s--retries(?:=|\s+)\d+/g, "").replace(/(?<![\w-])playwright test(?![\w-])/g, "$& --retries=0");
+  return template.replace(/\s--retries(?:=\S+|\s+[^\s-]\S*)/g, "").replace(PLAYWRIGHT_TEST, "$& --retries=0");
+}
+var PYTEST_TB = /(?<![\w-])--tb(?:=|\s+)\S+/g;
+function pytestCommand(template) {
+  return runnersIn(template).some((r) => r.name === "pytest") ? template.replace(PYTEST_TB, "--tb=short") : template;
 }
 async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml"), again = false) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
   await rm(junit, { force: true });
-  await shell(testCommand(again ? rerunCommand(template) : template, files, junit), dir, quiet, {
-    TESNA_JUNIT: junit,
-    JEST_JUNIT_OUTPUT_FILE: junit,
-    PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
-    PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit
-  });
-  for (const path of e2e ? [junit, e2e] : [junit]) {
-    try {
-      return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template));
-    } catch {}
+  const scratch = await mkdtemp(join(tmpdir(), "tesna-run-"));
+  const reporter = join(scratch, "reporter.mjs");
+  const factsFile = join(scratch, "facts.json");
+  await writeFile(reporter, REPORTER);
+  try {
+    await shell(testCommand(pytestCommand(again ? rerunCommand(template) : template), files, junit), dir, quiet, {
+      TESNA_JUNIT: junit,
+      JEST_JUNIT_OUTPUT_FILE: junit,
+      PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
+      PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
+      PW_TEST_REPORTER: reporter,
+      TESNA_PLAYWRIGHT_FACTS: factsFile,
+      ...runnersIn(template).some((r) => r.name === "pytest") ? { PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ") } : {}
+    });
+    const facts = parseFacts(await readFile(factsFile, "utf8").catch(() => "{}"));
+    for (const path of e2e ? [junit, e2e] : [junit]) {
+      try {
+        return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts));
+      } catch {}
+    }
+    return new Map;
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
-  return new Map;
 }
 var once = (subject, plural, why) => `${subject} ran once and ${plural ? "were" : "was"} not run again to check ${plural ? "they are" : "it is"} stable: ${why}.`;
 var NO_FILE = "no test file holding the key or title was found";
@@ -370,8 +430,9 @@ async function rerunPlan(dir, changed, tracked, candidates, template) {
   const none = (why) => ({ files: [], skip: candidates.map((c) => c.test_key), note: once(`The proven test case${candidates.length > 1 ? "s" : ""}`, candidates.length > 1, why) });
   if (!template.includes("{files}"))
     return none("the test command in tesna.yaml has no {files}, so another run would run every test");
-  const pool = changed.length ? changed : tracked;
-  const texts = await Promise.all(pool.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
+  if (changed.length)
+    return { files: changed, skip: [], note: undefined };
+  const texts = await Promise.all(tracked.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
   const picked = new Set;
   const lost = [];
   for (const c of candidates) {
@@ -382,13 +443,11 @@ async function rerunPlan(dir, changed, tracked, candidates, template) {
     else
       lost.push(c);
   }
-  if (lost.length && changed.length)
-    return { files: changed, skip: [], note: undefined };
   if (!picked.size)
     return none(NO_FILE);
   const shown = lost.slice(0, 3).map((c) => c.test_key);
   const names = `${shown.join(", ")}${lost.length > shown.length ? ` and ${lost.length - shown.length} more` : ""}`;
-  return { files: pool.filter((_, i) => picked.has(i)), skip: lost.map((c) => c.test_key), note: lost.length ? once(names, lost.length > 1, NO_FILE) : undefined };
+  return { files: tracked.filter((_, i) => picked.has(i)), skip: lost.map((c) => c.test_key), note: lost.length ? once(names, lost.length > 1, NO_FILE) : undefined };
 }
 async function proveCommit(opts) {
   const root = await git(["rev-parse", "--show-toplevel"]);
@@ -453,7 +512,7 @@ ${log}`;
       await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
 }
-var withoutComments = (text) => text.replace(/(^|\s)#.*$/gm, "$1");
+var withoutComments = (text) => text.replace(/^\s*#.*$/gm, "");
 var runsTesna = (text) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(withoutComments(text));
 async function changedWorkflows(root, base, head) {
   const rows = (await git(["diff", "--name-status", "-M", base, head, "--", ".github/workflows"], root)).split(`
@@ -548,7 +607,7 @@ var RUNNERS = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, reader: playwrightReader, retriesOff: true, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, retriesOff: true, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -575,12 +634,13 @@ function ciSetup(command, deps = {}) {
   const found = runnersIn(command);
   return { node: Math.max(22, ...found.map((r) => r.node ?? 0)), steps: found.flatMap((r) => r.ci && (r.ci.dep in deps) ? [r.ci.run] : []) };
 }
-function rulesFor(command) {
+function rulesFor(command, facts) {
   const found = runnersIn(command);
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
-    readers: found.flatMap((r) => r.reader ? [r.reader] : [])
+    readers: [playwrightReader, ...found.flatMap((r) => r.reader ? [r.reader] : [])],
+    facts
   };
 }
 function detectRunner(pkg) {

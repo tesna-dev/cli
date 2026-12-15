@@ -1,8 +1,56 @@
-<testsuites id="" name="" tests="2" failures="0" skipped="0" errors="0" time="1.075866">
-<testsuite name="retry.spec.ts" timestamp="2026-12-15T13:55:44.507Z" hostname="" tests="2" failures="0" skipped="0" time="0.003" errors="0">
-<testcase name="tes-1.r1 passes on the second attempt" classname="retry.spec.ts" time="0.003">
+<testsuites id="" name="" tests="3" failures="1" skipped="0" errors="0" time="2.28173">
+<testsuite name="retries.spec.ts" timestamp="2026-12-15T16:14:44.339Z" hostname="" tests="3" failures="1" skipped="0" time="0.01" errors="0">
+<testcase name="tes-1.r1 passes on the second attempt" classname="retries.spec.ts" time="0.004">
 </testcase>
-<testcase name="tes-1.r2 always passes" classname="retry.spec.ts" time="0">
+<testcase name="tes-1.r2 always passes" classname="retries.spec.ts" time="0">
+</testcase>
+<testcase name="tes-1.r3 hook fails first and body fails later" classname="retries.spec.ts" time="0.006">
+<failure message="retries.spec.ts:6:5 tes-1.r3 hook fails first and body fails later" type="FAILURE">
+<![CDATA[  retries.spec.ts:6:5 › tes-1.r3 hook fails first and body fails later ─────────────────────────────
+
+    Error: first attempt hook
+
+       8 | });
+       9 | test.beforeEach(() => {
+    > 10 |   if (test.info().title.startsWith("tes-1.r3") && test.info().retry === 0) throw new Error("first attempt hook");
+         |                                                                                  ^
+      11 | });
+      12 |
+        at /work/pw/tests/retries.spec.ts:10:82
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       5 | test("tes-1.r2 always passes", async () => {});
+       6 | test("tes-1.r3 hook fails first and body fails later", async () => {
+    >  7 |   expect(1).toBe(2);
+         |             ^
+       8 | });
+       9 | test.beforeEach(() => {
+      10 |   if (test.info().title.startsWith("tes-1.r3") && test.info().retry === 0) throw new Error("first attempt hook");
+        at /work/pw/tests/retries.spec.ts:7:13
+
+    Retry #2 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+       5 | test("tes-1.r2 always passes", async () => {});
+       6 | test("tes-1.r3 hook fails first and body fails later", async () => {
+    >  7 |   expect(1).toBe(2);
+         |             ^
+       8 | });
+       9 | test.beforeEach(() => {
+      10 |   if (test.info().title.startsWith("tes-1.r3") && test.info().retry === 0) throw new Error("first attempt hook");
+        at /work/pw/tests/retries.spec.ts:7:13
+]]>
+</failure>
 </testcase>
 </testsuite>
 </testsuites>

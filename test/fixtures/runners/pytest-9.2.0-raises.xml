@@ -1,5 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.020" timestamp="2026-12-15T12:36:48.767073+01:00" hostname=""><testcase classname="test_raises" name="test_tes_1_j_raises_assertion_error_explicit" time="0.000"><failure message="AssertionError: explicit">def test_tes_1_j_raises_assertion_error_explicit():
-&gt;       raise AssertionError("explicit")
-E       AssertionError: explicit
-
-test_raises.py:2: AssertionError</failure></testcase></testsuite></testsuites>
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.022" timestamp="2026-12-15T17:16:45.282833+01:00" hostname=""><testcase classname="test_raises" name="test_tes_1_j_raises_assertion_error_explicit" time="0.000"><failure message="AssertionError: explicit">test_raises.py:4: in test_tes_1_j_raises_assertion_error_explicit
+    raise AssertionError("explicit")
+E   AssertionError: explicit</failure></testcase></testsuite></testsuites>
