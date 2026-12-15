@@ -135,3 +135,37 @@ export function ciMode(text: string) {
     key: /^\s*token:\s*\S/m.test(code) || /TESNA_TOKEN/.test(code),
   };
 }
+
+const BINDING_LINE = /^(\s*binding:\s*)("[^"]*"|'[^']*'|[^\s#]+)(.*)$/;
+const isComment = (line: string) => line.trim().startsWith("#");
+
+export function withBinding(text: string, binding: string) {
+  const value = JSON.stringify(binding);
+  const lines = text.split("\n");
+  let found = false;
+  let computed = false;
+  const replaced = lines.map((line) => {
+    const match = isComment(line) ? null : line.match(BINDING_LINE);
+    if (!match) return line;
+    found = true;
+    computed ||= /^["']?\$/.test(match[2]);
+    return `${match[1]}${value}${match[3]}`;
+  });
+  if (found) return computed ? undefined : replaced.join("\n");
+  const steps = lines.flatMap((line, i) => (!isComment(line) && /^\s*(?:- )?uses:\s*["']?tesna-dev\/cli@/.test(line) ? [i] : []));
+  if (!steps.length) return undefined;
+  for (const i of steps.reverse()) {
+    const key = lines[i].search(/uses:/);
+    const pad = " ".repeat(key);
+    let at = -1;
+    for (let j = i + 1; j < lines.length && (lines[j].trim() === "" || lines[j].search(/\S/) >= key); j++) {
+      if (lines[j].search(/\S/) === key && /^with:\s*$/.test(lines[j].trim())) {
+        at = j;
+        break;
+      }
+    }
+    if (at >= 0) lines.splice(at + 1, 0, `${pad}  binding: ${value}`);
+    else lines.splice(i + 1, 0, `${pad}with:`, `${pad}  binding: ${value}`);
+  }
+  return lines.join("\n");
+}

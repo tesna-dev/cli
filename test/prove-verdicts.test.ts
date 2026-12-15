@@ -307,6 +307,7 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
         uploads.push(JSON.parse(sent));
         return res.end(JSON.stringify({ matched: uploads.at(-1)!.results.length }));
       }
+      if (req.url === "/api/v1/projects") return res.end(JSON.stringify({ projects: [] }));
       const story = decodeURIComponent(req.url!.split("/")[4]);
       const test_cases = STORIES[story].map((c, i) => ({ title: `${story} case ${i}`, test_key: c.keyless ? null : caseKey(story, i), guard: c.guard, assumed: c.assumed }));
       res.end(JSON.stringify({ title: story, test_cases }));

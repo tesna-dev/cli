@@ -3,7 +3,7 @@
 // src/cli.ts
 import { appendFile, chmod, mkdir as mkdir4, mkdtemp as mkdtemp3, readFile as readFile3, rm as rm4, writeFile as writeFile4 } from "node:fs/promises";
 import { devNull, homedir, hostname, tmpdir as tmpdir3 } from "node:os";
-import { basename, dirname as dirname5, join as join6, relative as relative2, resolve as resolve2, sep } from "node:path";
+import { basename, dirname as dirname5, join as join7, relative as relative2, resolve as resolve2, sep } from "node:path";
 import { existsSync as existsSync4, rmSync } from "node:fs";
 import { execFileSync as execFileSync2, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
@@ -463,7 +463,7 @@ ${untracked}`.split(`
       continue;
     const body = await res.json().catch(() => ({}));
     if (!res.ok)
-      throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+      throw new CliError(`${story}: ${failureText2(body, res.status)}`, EXIT.failed);
     stories.push(story);
     for (const t of body.test_cases ?? [])
       cases.push({ story, title: t.title, test_key: t.test_key });
@@ -717,6 +717,46 @@ function ciMode(text) {
     key: /^\s*token:\s*\S/m.test(code) || /TESNA_TOKEN/.test(code)
   };
 }
+var BINDING_LINE = /^(\s*binding:\s*)("[^"]*"|'[^']*'|[^\s#]+)(.*)$/;
+var isComment = (line) => line.trim().startsWith("#");
+function withBinding(text, binding) {
+  const value = JSON.stringify(binding);
+  const lines = text.split(`
+`);
+  let found = false;
+  let computed = false;
+  const replaced = lines.map((line) => {
+    const match = isComment(line) ? null : line.match(BINDING_LINE);
+    if (!match)
+      return line;
+    found = true;
+    computed ||= /^["']?\$/.test(match[2]);
+    return `${match[1]}${value}${match[3]}`;
+  });
+  if (found)
+    return computed ? undefined : replaced.join(`
+`);
+  const steps = lines.flatMap((line, i) => !isComment(line) && /^\s*(?:- )?uses:\s*["']?tesna-dev\/cli@/.test(line) ? [i] : []);
+  if (!steps.length)
+    return;
+  for (const i of steps.reverse()) {
+    const key = lines[i].search(/uses:/);
+    const pad = " ".repeat(key);
+    let at = -1;
+    for (let j = i + 1;j < lines.length && (lines[j].trim() === "" || lines[j].search(/\S/) >= key); j++) {
+      if (lines[j].search(/\S/) === key && /^with:\s*$/.test(lines[j].trim())) {
+        at = j;
+        break;
+      }
+    }
+    if (at >= 0)
+      lines.splice(at + 1, 0, `${pad}  binding: ${value}`);
+    else
+      lines.splice(i + 1, 0, `${pad}with:`, `${pad}  binding: ${value}`);
+  }
+  return lines.join(`
+`);
+}
 
 // src/demo.ts
 import { mkdir as mkdir2, writeFile as writeFile2 } from "node:fs/promises";
@@ -802,7 +842,7 @@ async function checks() {
   let projects;
   let workspace;
   try {
-    ({ projects, workspace } = await listProjects());
+    ({ projects, workspace } = await listProjects(true));
     add("ok", `Signed in to Tesna (${projects.length} project${projects.length === 1 ? "" : "s"})`);
   } catch (e) {
     add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI2} login`);
@@ -883,7 +923,7 @@ async function checks() {
       } else if (mode.idToken) {
         add("ok", "CI is keyless: GitHub vouches for each run, so there is no CI key and no secret");
         if (!mode.binding)
-          add("warn", "The workflow has no binding code. Without one, a repository that Tesna hasn't bound yet is refused on its first run", `If runs are refused as not trusted, delete ${workflow2} and run ${CLI2} init --ci again`);
+          add("ok", "The workflow has no binding code, which is right once Tesna has bound the repository on its first run", `If a run is refused as not trusted, run ${CLI2} init --ci again: it asks Tesna and puts a new binding code in this file`);
       } else {
         add("warn", mode.binding ? "The workflow has a binding code but its job lacks `permissions: id-token: write`, so GitHub gives the run no identity token" : "The workflow sends no TESNA_TOKEN and its job lacks `permissions: id-token: write`, so its upload has no credentials", `Add id-token: write to the job's permissions${mode.binding ? "" : `, or give the Tesna step token: \${{ secrets.TESNA_TOKEN }}. To trust the repository: ${CLI2} init --ci`}`);
       }
@@ -1002,7 +1042,7 @@ async function publish(r, env = process.env, sub = "") {
 // src/keyless.ts
 import { execFileSync } from "node:child_process";
 import { mkdir as mkdir3, readFile as readFile2, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
-import { dirname as dirname4, resolve } from "node:path";
+import { dirname as dirname4, join as join6, resolve } from "node:path";
 var BINDING_HEADER = "X-Tesna-Binding";
 var INIT_CI = "npx @tesna-dev/cli init --ci";
 var WAIT_SECONDS = 600;
@@ -1025,15 +1065,45 @@ async function githubToken(tesnaUrl, env = process.env) {
   }
   return body.value;
 }
+function errorText(body) {
+  const e = body.error;
+  const text = typeof e === "string" ? e : e && typeof e === "object" && typeof e.message === "string" ? e.message : "";
+  return text.trim().replace(/[.\s]+$/, "");
+}
+var LOCAL_HOST = /^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/;
+function refuseInsecure(url) {
+  const { protocol, hostname } = new URL(url);
+  if (protocol === "http:" && !LOCAL_HOST.test(hostname)) {
+    throw new CliError(`Keyless CI won't send GitHub's identity token or a binding code over plain http to ${hostname}. Set TESNA_URL to its https address.`, EXIT.usage);
+  }
+}
+async function fetchSameOrigin(url, init) {
+  const origin = new URL(url).origin;
+  let target = url;
+  let current = init;
+  for (let hops = 0;hops < 5; hops++) {
+    const res = await fetch(target, { ...current, redirect: "manual" });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get("location") : null;
+    if (!location)
+      return res;
+    const next = new URL(location, target);
+    if (next.origin !== origin) {
+      throw new CliError(`Tesna answered with a redirect to another address (${next.origin}). The CLI doesn't send a GitHub identity token, a binding code or a request code to another address, so it stopped. Check that TESNA_URL is the address Tesna itself serves.`, EXIT.failed);
+    }
+    target = next.href;
+    if (res.status === 303 || (res.status === 301 || res.status === 302) && current.method === "POST")
+      current = { ...current, method: "GET", body: undefined };
+  }
+  throw new CliError("Tesna redirected the request too many times. Check that TESNA_URL is the address Tesna itself serves.", EXIT.failed);
+}
 function refusalError(status, body, env = process.env) {
   const repository = env.GITHUB_REPOSITORY || "This repository";
   const event = env.GITHUB_EVENT_NAME || "this kind of";
   const asked = env.GITHUB_REPOSITORY ? ` --repository ${env.GITHUB_REPOSITORY}` : "";
-  const again = `Run \`${INIT_CI}\` in the repository, approve the link it prints, and commit the workflow it writes.`;
   const known = {
     invalid_token: [`Tesna didn't accept this job's GitHub identity token. Check that the job has \`permissions: id-token: write\` and that TESNA_URL is the Tesna address you ran \`tesna init --ci\` against.`, EXIT.usage],
-    repository_not_trusted: [`${repository} isn't trusted by a Tesna project, or the binding code in the workflow is missing, wrong or already used. ${again}`, EXIT.failed],
-    name_mismatch: [`${repository} isn't the name that was approved, so Tesna cancelled that approval. Run \`${INIT_CI}${asked}\` with the name GitHub shows now, approve the link, and commit the workflow it writes.`, EXIT.failed],
+    repository_not_trusted: [`${repository} isn't trusted by a Tesna project, or the binding code in the workflow is missing, wrong, expired (a code works for one day) or already used. Run \`${INIT_CI}\` in the repository: it asks Tesna again, you approve the link, and it updates the binding code in the workflow, which you commit. If Tesna answers that the repository is already trusted, a workspace owner or admin revokes its entry in Settings > API keys first (for example after the repository was deleted and re-created), then run it again.`, EXIT.failed],
+    name_mismatch: [`${repository} isn't the name that was approved, so Tesna cancelled that approval. Run \`${INIT_CI}${asked}\` with the name GitHub shows now, approve the link, and commit the workflow it updates.`, EXIT.failed],
     repository_changed: [`${repository} changed owner since Tesna trusted it, so Tesna no longer trusts it. A workspace owner or admin revokes the old entry in Settings > API keys, then run \`${INIT_CI}\` again.`, EXIT.failed],
     event_not_allowed: [`Tesna doesn't take results from ${event} runs. Run tesna prove on pull_request, push or workflow_dispatch.`, EXIT.failed],
     commit_mismatch: [`Tesna only takes results from this run for the commit the run is for. Run tesna prove on the commit the workflow checked out, before anything moves it to another one.`, EXIT.failed],
@@ -1044,8 +1114,9 @@ function refusalError(status, body, env = process.env) {
   const entry = typeof body.code === "string" && Object.hasOwn(known, body.code) ? known[body.code] : undefined;
   if (entry)
     return new CliError(entry[0], entry[1]);
+  const detail = errorText(body);
   if (status === 401)
-    return new CliError(`Tesna refused this job's GitHub identity token${body.error ? `: ${body.error}` : ""}. Check that the job has \`permissions: id-token: write\`.`, EXIT.usage);
+    return new CliError(`Tesna refused this job's GitHub identity token${detail ? `: ${detail}` : ""}. Check that the job has \`permissions: id-token: write\`.`, EXIT.usage);
   return;
 }
 function repositoryFromRemote(remote) {
@@ -1056,20 +1127,20 @@ function repositoryFromRemote(remote) {
 var repositoryOk = (value) => REPOSITORY_SHAPE.test(value.trim());
 var gitPath = () => {
   try {
-    const out = execFileSync("git", ["rev-parse", "--git-path", "tesna-trust.json"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    return out ? resolve(out) : undefined;
+    const out = execFileSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return out ? join6(resolve(out), "tesna-trust.json") : undefined;
   } catch {
     return;
   }
 };
-async function readPending(url, repository) {
+async function readPending(url, repository, project) {
   const path = gitPath();
   if (!path)
     return;
   try {
     const saved = JSON.parse(await readFile2(path, "utf8"));
     const sound = saved && saved.url === url && typeof saved.request_code === "string" && typeof saved.approval_url === "string" && typeof saved.project === "string";
-    return sound && saved.repository.toLowerCase() === repository.toLowerCase() ? saved : undefined;
+    return sound && saved.repository.toLowerCase() === repository.toLowerCase() && saved.project.toLowerCase() === project.toLowerCase() ? saved : undefined;
   } catch {
     return;
   }
@@ -1090,13 +1161,15 @@ async function clearPending() {
 async function collectBinding(url, requestCode) {
   let res;
   try {
-    res = await fetch(`${url}/api/v1/trusted-repositories/token`, {
+    res = await fetchSameOrigin(`${url}/api/v1/trusted-repositories/token`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ request_code: requestCode }),
       signal: AbortSignal.timeout(15000)
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof CliError)
+      throw e;
     throw new CliError(`Can't reach Tesna at ${url}. Run \`${INIT_CI}\` again to pick up where this left off.`, EXIT.unreachable);
   }
   if (res.status === 202 || res.status === 429)
@@ -1140,7 +1213,9 @@ async function waitForApproval(poll, wait) {
     await sleep(Math.max(1, wait.interval) * 1000);
   }
 }
-var notOffered = "This Tesna doesn't offer keyless CI, so the workflow uses a CI key.";
+var NO_TOOL = "This Tesna doesn't offer keyless CI";
+var NOT_ADMIN = "Only a workspace owner or admin can trust a repository, and you aren't one here";
+var READ_ONLY = "Your saved sign-in can't ask Tesna to trust a repository (run `tesna login` again for that)";
 async function askTrust(project, repository) {
   let res;
   try {
@@ -1150,14 +1225,13 @@ async function askTrust(project, repository) {
       throw e;
     const message = e.message.trim();
     if (message === "Unknown tool: trust_repository")
-      return { kind: "not_offered", reason: notOffered };
+      return { kind: "not_offered", why: NO_TOOL };
     if (/owners and admins/.test(message))
-      return { kind: "not_offered", reason: "Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key." };
+      return { kind: "not_offered", why: NOT_ADMIN };
     if (/read only/.test(message))
-      return { kind: "not_offered", reason: "Your saved sign-in can't ask Tesna to trust a repository. Run `tesna login` again for that. The workflow uses a CI key." };
-    return { kind: "not_offered", reason: `Tesna wouldn't take the request to trust ${repository}: ${message.split(`
-`)[0]}${/[.!?]$/.test(message.split(`
-`)[0]) ? "" : "."} The workflow uses a CI key.` };
+      return { kind: "not_offered", why: READ_ONLY };
+    return { kind: "refused", message: message.split(`
+`)[0] };
   }
   if (res.status === "waiting_for_approval" && typeof res.approval_url === "string" && typeof res.request_code === "string") {
     const poll = res.poll;
@@ -1171,37 +1245,44 @@ async function askTrust(project, repository) {
   }
   if (res.status === "active")
     return { kind: "trusted", bound: typeof res.repository_id === "number" };
-  return { kind: "not_offered", reason: notOffered };
+  return { kind: "not_offered", why: NO_TOOL };
 }
+var keyReason = (why) => `${why}, so the workflow uses a CI key.`;
 async function keylessSetup(c) {
   const { repository, project } = c;
+  const left = c.workflow ? "The workflow was not changed." : "No workflow was written.";
+  const again = `${INIT_CI}${c.remote ? "" : ` --repository ${repository}`}`;
+  const blocked = (message) => ({ mode: "blocked", repository, message });
+  const unavailable = (why) => c.workflow ? blocked(`${why}, so init can't renew the binding code. ${left}`) : { mode: "key", repository, why };
   if (!repository) {
-    return { mode: "key", reason: "Keyless CI needs the GitHub repository's name, and this folder has no github.com remote called origin (pass --repository owner/name), so the workflow uses a CI key." };
+    return blocked(`Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github.com address the CLI can read (a host alias such as git@work:acme/shop.git isn't). Run \`${INIT_CI} --repository owner/name\` with the name GitHub shows. ${left}`);
   }
   if (c.admin === false)
-    return { mode: "key", repository, reason: "Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key." };
-  const saved = await readPending(c.url, repository);
+    return unavailable(NOT_ADMIN);
+  const saved = await readPending(c.url, repository, project);
   if (saved?.binding_code)
     return { mode: "keyless", repository, project: saved.project, binding: saved.binding_code };
   if (saved) {
     const got2 = await settle(c, saved, WAIT_SECONDS);
     if (got2.state !== "gone")
-      return outcome(saved, got2, c.interactive);
+      return outcome(c, saved, got2, again, unavailable, blocked);
     await clearPending();
   }
   c.say(`Asking Tesna to trust ${repository} for project ${project} (${c.remote ? "the name of the origin remote; if GitHub calls it something else now, run again with --repository owner/name" : "from --repository"}).
 `);
   const asked = await askTrust(project, repository);
   if (asked.kind === "not_offered")
-    return { mode: "key", repository, reason: asked.reason };
+    return unavailable(asked.why);
+  if (asked.kind === "refused") {
+    const sentence = `${asked.message}${/[.!?]$/.test(asked.message) ? "" : "."}`;
+    return blocked(`Tesna wouldn't take the request to trust ${repository}: ${sentence} ${left} Run \`${again}\` again when that is sorted out.`);
+  }
   if (asked.kind === "trusted") {
     if (asked.bound)
       return { mode: "keyless", repository, project };
-    return {
-      mode: "blocked",
-      repository,
-      message: `Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again.`
-    };
+    if (c.workflow)
+      return { mode: "keyless", repository, project, unused: true };
+    return blocked(`Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again. Left alone, it stops counting a day after the code was issued, and \`${INIT_CI}\` then asks again.`);
   }
   const pending = { url: c.url, repository, project, request_code: asked.requestCode, approval_url: asked.approvalUrl };
   await savePending(pending);
@@ -1212,7 +1293,7 @@ Approve it in your browser, signed in as a workspace owner or admin:
   if (c.interactive)
     c.open(asked.approvalUrl);
   const got = c.interactive ? await settle(c, pending, Math.min(asked.expiresIn, WAIT_SECONDS), asked.interval) : { state: "pending" };
-  return outcome(pending, got, c.interactive);
+  return outcome(c, pending, got, again, unavailable, blocked);
 }
 async function settle(c, pending, seconds, interval = 2) {
   const poll = () => collectBinding(c.url, pending.request_code);
@@ -1223,21 +1304,25 @@ Waiting for approval, up to ${Math.round(seconds / 60)} minutes. Ctrl+C stops wa
 `);
   return waitForApproval(poll, { seconds, interval, say: c.say, ...c.wait });
 }
-async function outcome(pending, got, waited) {
+async function outcome(c, pending, got, again, unavailable, blocked) {
   const { repository, project } = pending;
   if (got.state === "approved") {
     await savePending({ ...pending, binding_code: got.binding });
     return { mode: "keyless", repository, project, binding: got.binding };
   }
-  if (got.state === "declined" || got.state === "off") {
+  if (got.state === "off") {
     await clearPending();
-    return { mode: "key", repository, reason: got.state === "off" ? notOffered : `The request to trust ${repository} was declined in the browser, so the workflow uses a CI key.` };
+    return unavailable(NO_TOOL);
+  }
+  if (got.state === "declined") {
+    await clearPending();
+    return blocked(`The request to trust ${repository} was declined in the browser, so ${c.workflow ? "the workflow was not changed" : "no workflow was written"}. Run \`${again}\` to ask again, and have a workspace owner or admin approve the new link.`);
   }
   if (got.state === "gone") {
     await clearPending();
-    return { mode: "blocked", repository, message: `The request for ${repository} expired before anyone approved it. Run \`${INIT_CI}\` again to ask again.` };
+    return blocked(`The request for ${repository} expired before anyone approved it. Run \`${again}\` to ask again.`);
   }
-  return { mode: "waiting", repository, project, approvalUrl: pending.approval_url, timedOut: waited };
+  return { mode: "waiting", repository, project, approvalUrl: pending.approval_url, timedOut: c.interactive };
 }
 
 // src/report.ts
@@ -1390,7 +1475,7 @@ function tamperFlags(diff, keys) {
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
 var DEFAULT_URL = "https://app.tesna.dev";
 var DEMO = "npx @tesna-dev/cli demo";
-var configPath = () => join6(process.env.XDG_CONFIG_HOME || join6(homedir(), ".config"), "tesna", "config.json");
+var configPath = () => join7(process.env.XDG_CONFIG_HOME || join7(homedir(), ".config"), "tesna", "config.json");
 var HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
@@ -1407,10 +1492,13 @@ Commands:
                        .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request: it asks
                        Tesna to trust this repository (a workspace owner or admin approves the link it
-                       prints), so the workflow needs no CI key and no secret. If that isn't possible,
-                       it says why and uses a CI key. Without a terminal or with --json it prints the
-                       link and stops; run it again after approving. With --dry-run, list what it
-                       would write and write nothing
+                       prints), so the workflow needs no CI key and no secret. It uses a CI key only when
+                       Tesna can't offer keyless CI to you, and says why; any other refusal stops with
+                       the next step and writes nothing. Without a terminal or with --json it prints the
+                       link and stops; run it again after approving. Run it again on a keyless workflow
+                       that Tesna now refuses (a binding code works for one day): it asks again and
+                       rewrites only the binding code. With --dry-run, list what it would write and
+                       write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
                        agent files. Says what to fix for each problem
   login [token]        Sign in through your browser (or save an agent token you already have)
@@ -1506,23 +1594,28 @@ async function settings() {
     url: (process.env.TESNA_URL || config.url || DEFAULT_URL).replace(/\/+$/, "")
   };
 }
-async function request(path, init = {}) {
+async function request(path, init = {}, options = {}) {
   const { token, url } = await settings();
-  const keyless = !token && oidcAvailable();
+  const keyless = Boolean(options.keyless) && !token && oidcAvailable();
   if (!token && !keyless) {
-    throw new CliError(process.env.GITHUB_ACTIONS === "true" ? `This job has no credentials for Tesna. Add \`permissions: id-token: write\` to the job and run \`${INIT_CI}\` to trust this repository, or set the TESNA_TOKEN secret. Pull requests from forks get no GitHub identity token, so Tesna prove can't run on them.` : `Not signed in. Run \`tesna init\`, or set TESNA_TOKEN.
-To see a proof without an account: ${DEMO}`, EXIT.usage);
+    const inJob = process.env.GITHUB_ACTIONS === "true" || oidcAvailable();
+    throw new CliError(!inJob ? `Not signed in. Run \`tesna init\`, or set TESNA_TOKEN.
+To see a proof without an account: ${DEMO}` : options.keyless ? `This job has no credentials for Tesna. Add \`permissions: id-token: write\` to the job and run \`${INIT_CI}\` to trust this repository, or set the TESNA_TOKEN secret. Pull requests from forks get no GitHub identity token, so Tesna prove can't run on them.` : "Agent commands need a Tesna sign-in (`tesna login`) or an agent token in TESNA_TOKEN. A GitHub Actions job's identity token only works for `tesna prove`.", EXIT.usage);
   }
+  if (keyless)
+    refuseInsecure(url);
   const bearer = token ?? await githubToken(url);
   const binding = keyless ? process.env.TESNA_BINDING?.trim() : undefined;
   let res;
   try {
-    res = await fetch(`${url}${path}`, {
+    res = await (keyless ? fetchSameOrigin : fetch)(`${url}${path}`, {
       ...init,
       headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json", ...binding && { [BINDING_HEADER]: binding }, ...init.headers },
       signal: AbortSignal.timeout(15000)
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof CliError)
+      throw e;
     throw new CliError(`Can't reach Tesna at ${url}. Keep working; try again later.`, EXIT.unreachable);
   }
   if (keyless && [401, 403, 429, 503].includes(res.status)) {
@@ -1536,6 +1629,14 @@ To see a proof without an account: ${DEMO}`, EXIT.usage);
   if (res.status >= 500)
     throw new CliError(`Tesna answered ${res.status}. Keep working; try again later.`, EXIT.unreachable);
   return res;
+}
+function failureText2(body, status) {
+  const e = body.error;
+  if (typeof e === "string" && e)
+    return e;
+  if (e && typeof e === "object" && typeof e.message === "string")
+    return e.message;
+  return String(status);
 }
 async function callTool(name, args) {
   const res = await request("/api/v1/mcp", {
@@ -1561,8 +1662,8 @@ async function callTool(name, args) {
     return { message: text };
   }
 }
-async function listProjects() {
-  const res = await request("/api/v1/projects");
+async function listProjects(keyless = false) {
+  const res = await request("/api/v1/projects", {}, { keyless });
   if (!res.ok)
     throw new CliError(`Couldn't list projects (${res.status})`, EXIT.failed);
   return await res.json();
@@ -1744,7 +1845,7 @@ then pick the workspace and approve. Waiting…
 `);
       return body.token;
     }
-    throw new CliError(body.error ?? `Sign-in failed (${res.status}).`, EXIT.failed);
+    throw new CliError(typeof body.error === "string" && body.error ? body.error : `Sign-in failed (${res.status}).`, EXIT.failed);
   }
   throw new CliError("The sign-in link expired. Run the command again.", EXIT.failed);
 }
@@ -1781,7 +1882,7 @@ async function init(project, json, opts) {
     throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
   if (opts.repository !== undefined && !repositoryOk(opts.repository))
     throw new CliError("--repository must be the full name of a GitHub repository, like acme/shop.", EXIT.usage);
-  const hookPath = join6(root ?? process.cwd(), ".claude", "settings.json");
+  const hookPath = join7(root ?? process.cwd(), ".claude", "settings.json");
   const hookBefore = await readText(hookPath) ?? "";
   const hookChange = opts.hooks ? withStopHook(hookBefore) : undefined;
   const { projects, workspace } = await listProjects();
@@ -1831,37 +1932,56 @@ test: ${runner.test}
   }
   const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
+  const existingText = root && existingWorkflow ? await readText(join7(root, existingWorkflow)) ?? "" : "";
+  const existingMode = existingWorkflow ? ciMode(existingText) : undefined;
+  const renewable = Boolean(existingMode?.idToken && !existingMode.key);
   let ci;
   let keyless;
+  let updated = false;
   if (opts.ci && root) {
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
-    if (path && !opts.dryRun) {
-      const repository = opts.repository?.trim() ?? repositoryFromRemote(gitOut(["remote", "get-url", "origin"]));
-      keyless = await keylessSetup({
-        url: (await settings()).url,
-        project: picked.key,
-        repository,
-        admin: workspace?.role === undefined ? undefined : workspace.role === "owner" || workspace.role === "admin",
-        interactive: !json && Boolean(process.stdin.isTTY) && !process.env.CI,
-        remote: !opts.repository,
-        say: (text) => process.stderr.write(text),
-        open: openBrowser
-      });
+    if ((path || renewable) && !opts.dryRun) {
+      if (renewable && withBinding(existingText, "placeholder") === undefined) {
+        keyless = { mode: "blocked", message: `${existingWorkflow} keeps its binding code where init can't rewrite it, so it asked Tesna for nothing and changed nothing. Delete the file and run \`${INIT_CI}\` to write a new one.` };
+      } else {
+        keyless = await keylessSetup({
+          url: (await settings()).url,
+          project: picked.key,
+          repository: opts.repository?.trim() ?? repositoryFromRemote(gitOut(["remote", "get-url", "origin"])),
+          admin: workspace?.role === undefined ? undefined : workspace.role === "owner" || workspace.role === "admin",
+          interactive: !json && Boolean(process.stdin.isTTY) && !process.env.CI,
+          remote: !opts.repository,
+          workflow: renewable ? existingWorkflow : undefined,
+          say: (text) => process.stderr.write(text),
+          open: openBrowser
+        });
+      }
     }
     const unfinished = keyless?.mode === "waiting" || keyless?.mode === "blocked";
     if (path && !unfinished)
-      writes.push({ path: join6(root, path), text: workflow(root, sub, test ?? "", keyless?.mode === "keyless" ? { binding: keyless.binding } : undefined) });
+      writes.push({ path: join7(root, path), text: workflow(root, sub, test ?? "", keyless?.mode === "keyless" ? { binding: keyless.binding } : undefined) });
+    if (renewable && existingWorkflow && keyless?.mode === "keyless" && keyless.binding) {
+      const text = withBinding(existingText, keyless.binding);
+      if (text !== undefined && text !== existingText) {
+        writes.push({ path: join7(root, existingWorkflow), text });
+        updated = true;
+      }
+    }
     ci = {
       file: existingWorkflow ?? path ?? WORKFLOW,
       added: Boolean(path) && !unfinished,
       inTheWay: !existingWorkflow && !path,
+      existing: existingWorkflow ? true : undefined,
+      kept: existingMode?.key ? "key" : undefined,
+      updated: updated || undefined,
+      unused: keyless?.mode === "keyless" && keyless.unused ? true : undefined,
       ...keyless && {
         mode: keyless.mode,
         repository: keyless.repository,
-        project: keyless.mode === "key" ? undefined : keyless.mode === "blocked" ? undefined : keyless.project,
+        project: keyless.mode === "keyless" || keyless.mode === "waiting" ? keyless.project : undefined,
         binding: keyless.mode === "keyless" ? keyless.binding ? "written" : "not needed" : undefined,
-        reason: keyless.mode === "key" ? keyless.reason : undefined,
-        approval_url: keyless.mode === "waiting" ? keyless.approvalUrl : undefined,
+        reason: keyless.mode === "key" ? keyReason(keyless.why) : undefined,
+        approval_url: keyless.mode === "waiting" && !keyless.timedOut ? keyless.approvalUrl : undefined,
         timed_out: keyless.mode === "waiting" ? keyless.timedOut : undefined,
         message: keyless.mode === "blocked" ? keyless.message : undefined,
         next: unfinished ? `${INIT_CI}${opts.repository ? ` --repository ${opts.repository}` : ""}` : undefined
@@ -1883,7 +2003,7 @@ test: ${runner.test}
     }
     if (process.env.TESNA_URL)
       await saveConfig({ ...await readConfig(), url: (await settings()).url });
-    if (keyless?.mode === "keyless" && ci?.added)
+    if (keyless?.mode === "keyless" && (ci?.added || keyless.binding))
       await clearPending();
   }
   const names = writes.map((w) => shown(w.path));
@@ -1931,13 +2051,13 @@ async function ignoreLine(folder2) {
   const report = e2eReport(process.cwd());
   const dir = report ? dirname5(dirname5(report)) : process.cwd();
   try {
-    await git(["check-ignore", "-q", join6(folder2, "junit.xml")], dir);
+    await git(["check-ignore", "-q", join7(folder2, "junit.xml")], dir);
     return;
   } catch (e) {
     if (e.code !== 1)
       return;
   }
-  const path = join6(dir, ".gitignore");
+  const path = join7(dir, ".gitignore");
   const text = await readText(path) ?? "";
   return { path, text: `${text}${text && !text.endsWith(`
 `) ? `
@@ -1949,7 +2069,8 @@ function printInit(res) {
   const verb = res.would ? "Would write" : "Wrote";
   if (res.created)
     console.log(res.would ? `Would create the project "${res.created}". Nothing was created (--dry-run).` : `Created the project ${res.created} (${res.project}).`);
-  console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
+  const unfinished = res.ci?.mode === "waiting" || res.ci?.mode === "blocked";
+  console.log(`${res.project ? `Project ${res.project}. ` : ""}${names.length ? `${verb} ${names.join(", ")}.` : unfinished ? "Nothing written yet." : "Nothing to write: everything is already set up."}${res.would ? " Nothing was written (--dry-run)." : ""}`);
   if (res.hooks) {
     const h = res.hooks;
     const duplicates = `${h.removed} duplicate Tesna Stop hook${h.removed === 1 ? "" : "s"}`;
@@ -2002,14 +2123,29 @@ function printCi(ci, res) {
     console.log(`
 ${ci.file} is already there and doesn't run tesna prove for this folder, so init left it alone. Add the action to it yourself (see the README).`);
   } else if (ci.mode === "waiting") {
-    console.log(`
-Not finished: ${ci.timed_out ? "nobody approved the request in time" : "Tesna is waiting for a workspace owner or admin to approve it"}. Approving lets GitHub Actions runs in ${ci.repository} send proof to project ${ci.project} with no CI key.
+    const verb = ci.existing ? "update" : "write";
+    console.log(ci.timed_out ? `
+Not finished: nobody approved the request in time, and its link has expired. Run this again for a new link, then approve that one:
+  ${ci.next}` : `
+Not finished: Tesna is waiting for a workspace owner or admin to approve it. Approving lets GitHub Actions runs in ${ci.repository} send proof to project ${ci.project} with no CI key.
   Approve: ${ci.approval_url}
-Then run this again to write ${ci.file}:
+Then run this again to ${verb} ${ci.file}:
   ${ci.next}`);
   } else if (ci.mode === "blocked") {
     console.log(`
 Not finished: ${ci.message}`);
+  } else if (ci.kept === "key") {
+    console.log(`
+${ci.file} already runs tesna prove with a CI key, so init left it alone. To switch to keyless CI, delete ${ci.file} and run \`${INIT_CI}\` again.`);
+  } else if (ci.updated) {
+    console.log(`
+Updated ${ci.file}: just the binding code changed. Commit it as it is, push, and open or update a pull request. The code works for one day: if no run uses it by then, run \`${INIT_CI}\` again.`);
+  } else if (ci.mode === "keyless" && ci.existing && ci.unused) {
+    console.log(`
+${ci.file} already runs tesna prove. Tesna has an approval for ${ci.repository} that no run has used yet, and the binding code in the workflow works for one day after it was issued, so nothing changed. Commit and push the workflow. If no run uses the code in time, run \`${INIT_CI}\` again.`);
+  } else if (ci.mode === "keyless" && ci.existing) {
+    console.log(`
+${ci.file} already runs tesna prove, and Tesna already trusts ${ci.repository} for project ${ci.project}, so nothing changed. If runs are still refused as not trusted or as changed owner (the repository was deleted and re-created, or moved to another owner), a workspace owner or admin revokes its entry in Settings > API keys, then run \`${INIT_CI}\` again.`);
   } else if (!ci.added) {
     console.log(`
 ${ci.file} already runs tesna prove.`);
@@ -2054,7 +2190,7 @@ function gitRoot() {
 async function findConfig() {
   const root = gitRoot();
   for (let dir = process.cwd();; dir = dirname5(dir)) {
-    const text = await readText(join6(dir, "tesna.yaml"));
+    const text = await readText(join7(dir, "tesna.yaml"));
     if (text !== null)
       return { config: parseYaml(text), dir, sub: root ? relative2(root, dir).split(sep).join("/") : "" };
     if (dir === root || dirname5(dir) === dir)
@@ -2297,8 +2433,8 @@ async function demo(json, keep) {
   const live = progress(process.stderr);
   const cwd = process.cwd();
   const env = { ...process.env };
-  const root = await mkdtemp3(join6(tmpdir3(), "tesna-demo-"));
-  const dir = join6(root, "repo");
+  const root = await mkdtemp3(join7(tmpdir3(), "tesna-demo-"));
+  const dir = join7(root, "repo");
   const interrupted = () => {
     rmSync(root, { recursive: true, force: true });
     process.exit(130);
@@ -2351,6 +2487,13 @@ ${DEMO_NEEDS}`, EXIT.failed);
       await rm4(root, { recursive: true, force: true });
   }
 }
+async function preflight() {
+  const res = await request("/api/v1/projects", {}, { keyless: true });
+  if (res.ok)
+    return;
+  const detail = errorText(await res.json().catch(() => ({})));
+  throw new CliError(`Tesna refused the credentials this run sends before any test ran (it answered ${res.status}${detail ? `: ${detail}` : ""}).`, EXIT.failed);
+}
 async function proveWith(keys, values, json, live) {
   const { config, sub } = await findConfig();
   const project = values.project ?? config.project;
@@ -2359,6 +2502,7 @@ async function proveWith(keys, values, json, live) {
   if (!config.test) {
     throw new CliError("tesna.yaml has no test command. Run `tesna init` to detect it, or add one with {files} for the test files and {junit} for a JUnit report, e.g.\n" + TEST_EXAMPLES, EXIT.usage);
   }
+  await preflight();
   const plan = {
     project,
     sub,
@@ -2370,10 +2514,10 @@ async function proveWith(keys, values, json, live) {
       }
       const cases = [];
       for (const story of stories) {
-        const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
+        const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`, {}, { keyless: true });
         const body = await res.json().catch(() => ({}));
         if (!res.ok)
-          throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+          throw new CliError(`${story}: ${failureText2(body, res.status)}`, EXIT.failed);
         for (const t of body.test_cases ?? []) {
           cases.push({ story, story_title: body.title, title: t.title, test_key: t.test_key, guard: t.guard, assumed: t.assumed });
         }
@@ -2423,10 +2567,10 @@ async function proveRun(plan, values, json, live) {
           proof: v.verdict
         }))
       })
-    });
+    }, { keyless: true });
     const body = await res.json().catch(() => ({}));
     if (!res.ok)
-      throw new CliError(`Tesna didn't accept the results: ${body.error ?? res.status}`, EXIT.failed);
+      throw new CliError(`Tesna didn't accept the results: ${failureText2(body, res.status)}`, EXIT.failed);
     uploaded = body.matched ?? 0;
   }
   const flags = tamperFlags(proof.testDiff, cases.map((c) => c.test_key));

@@ -160,8 +160,8 @@ test cases are proven and which prove nothing.
 
 `tesna init --ci` writes this workflow for you, with your package manager's install step and, for Playwright or
 e2e, the step that installs their browsers. It first asks Tesna to trust the repository, then writes the key-free
-workflow shown below. If it can't (see "Keyless CI"), it says why and writes the key-based one, and you create a
-CI key and store it with `gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings >
+workflow shown below. When Tesna can't offer keyless CI to you (see "Keyless CI"), it says why and writes the
+key-based one, and you create a CI key and store it with `gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings >
 API keys with the dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repository name>`); an older Tesna
 gets the two plain steps instead.
 
@@ -193,12 +193,33 @@ jobs:
 With keyless CI there is no CI key to create in the browser and no secret to set: each Actions job proves who it is
 with a short-lived token that GitHub signs, after a workspace owner or admin has approved the repository once.
 `tesna init --ci` asks for that approval for the repository named by your `origin` remote (it shows the name first;
-pass `--repository owner/name` when GitHub calls it something else now, for example after an organization rename),
+pass `--repository owner/name` when GitHub calls it something else now, for example after an organization rename,
+or when the remote is a host alias such as `git@work:acme/shop.git` that the CLI can't read),
 prints an approval link, waits up to ten minutes on a terminal, and then writes the workflow with
 `permissions: id-token: write`. With `--json`, or without a terminal, it never waits: it prints the link, exits 1,
-and a second `tesna init --ci` after approving collects the code and writes the workflow. Running it again later
-changes nothing. When Tesna doesn't offer keyless CI (a server turns it on), or you aren't a workspace owner or admin,
-`init` says so in one line and writes the key-based workflow instead.
+and a second `tesna init --ci` after approving collects the code and writes the workflow. If nobody approves in
+time, the link has expired: run it again for a new one. A rerun never asks again while a saved request is waiting,
+from any checkout or worktree of the repository.
+
+`init --ci` writes the key-based workflow only when keyless CI isn't available to you: this Tesna doesn't offer it,
+you aren't a workspace owner or admin, or your saved sign-in can't ask (run `tesna login` again). Every other
+refusal (a rate limit, the limit on trusted repositories and pending requests, another request made at the same
+moment, a request declined or expired, a repository another project already trusts, or a name it can't read) is
+"not finished": it exits 1, writes no workflow, and says what to do next.
+
+The binding code in the workflow works for one day after Tesna issues it. If the first pull request comes later, the run
+is refused as not trusted. Run `tesna init --ci` again in the repository: on a keyless workflow it asks Tesna
+again, you approve the new link, and it rewrites only the `binding:` value in that file (or adds it under the
+action when the file has none). Commit the file. Tesna drops an approval that nobody used within the day, so this asks
+for a new one on its own. Two cases need a workspace owner or admin first:
+
+- Tesna answers that the repository is already trusted and bound (it was deleted and re-created, or moved to
+  another owner, so GitHub's identity for it changed): `init --ci` changes nothing and says so. Revoke the entry in
+  Settings > API keys, then run it again.
+- The approval was used for a repository with a different name, so Tesna cancelled it: run `init --ci --repository
+  owner/name` with the name GitHub shows now.
+
+An existing key-based workflow is left alone, with one line on how to switch: delete it, then run `tesna init --ci`.
 
 ```yaml
 # .github/workflows/tesna.yml (the lines that differ from the key-based one)
@@ -213,11 +234,18 @@ changes nothing. When Tesna doesn't offer keyless CI (a server turns it on), or 
 The binding code in the workflow file is a plain value on purpose: Tesna hands it out once, accepts it for one day
 and ties the trust to your repository on the first run, after which it is ignored, and on its own it lets nobody in,
 because a run also needs a token GitHub signs for a repository with exactly the approved name. Keep the file as
-`init` wrote it. Pull requests from forks get no identity token from GitHub, so keyless CI cannot run on them.
+`init` wrote it; once Tesna has bound the repository on its first run, the code is ignored and a workflow without one
+is fine (`tesna doctor` says so). Pull requests from forks get no identity token from GitHub, so keyless CI cannot run on them.
 
 When you run `tesna prove` yourself instead of through the action, give the job `id-token: write` and set
 `TESNA_BINDING` to the code. A CI key in `TESNA_TOKEN` always wins when it is set. A refused run says what to do
 next in one sentence, for each reason Tesna gives.
+
+Only `tesna prove` and `tesna doctor` use the job's identity token. The agent commands (`story`, `start`, `todo`, `link`,
+`draft`, `agree`, `check`) never ask GitHub for one: without a Tesna sign-in or a `TESNA_TOKEN` they say so. `prove`
+checks its credentials with one request before the tests run, so a missing or refused credential fails at once instead
+of after both test runs. A request that carries the identity token or the binding code never follows a redirect to another
+address, and keyless CI refuses plain http to any host but this machine.
 
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts

@@ -42,7 +42,7 @@ async function checks(): Promise<{ out: Check[]; ci?: CiState }> {
   let projects: { key: string; name: string }[] | undefined;
   let workspace: Workspace | undefined;
   try {
-    ({ projects, workspace } = await listProjects());
+    ({ projects, workspace } = await listProjects(true));
     add("ok", `Signed in to Tesna (${projects.length} project${projects.length === 1 ? "" : "s"})`);
   } catch (e) {
     add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI} login`);
@@ -106,7 +106,7 @@ async function checks(): Promise<{ out: Check[]; ci?: CiState }> {
         else if (secret) add("ok", "CI: the TESNA_TOKEN secret is set");
       } else if (mode.idToken) {
         add("ok", "CI is keyless: GitHub vouches for each run, so there is no CI key and no secret");
-        if (!mode.binding) add("warn", "The workflow has no binding code. Without one, a repository that Tesna hasn't bound yet is refused on its first run", `If runs are refused as not trusted, delete ${workflow} and run ${CLI} init --ci again`);
+        if (!mode.binding) add("ok", "The workflow has no binding code, which is right once Tesna has bound the repository on its first run", `If a run is refused as not trusted, run ${CLI} init --ci again: it asks Tesna and puts a new binding code in this file`);
       } else {
         add(
           "warn",

@@ -17,32 +17,40 @@ const BINDING = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA";
 const WAITING = { status: "waiting_for_approval", repository: "acme/shop", project: { id: "p1", key: "TES", name: "Tesna" }, approval_url: "https://app.example.test/trust/abc", request_code: "secret-request-code", expires_in: 600, poll: { method: "POST", path: "/api/v1/trusted-repositories/token", interval: 2 } };
 const APPROVED = { status: 200, body: { status: "approved", binding_code: BINDING, binding_header: "X-Tesna-Binding", repository: "acme/shop", project: { id: "p1", key: "TES", name: "Tesna" } } };
 const PENDING = { status: 202, body: { status: "pending" } };
+const BOUND = { id: "e1", status: "active", repository: "acme/shop", project: { id: "p1", key: "TES", name: "Tesna" }, repository_id: 812734551, owner_id: 1, note: "Already trusted." };
+const UNBOUND = { ...BOUND, repository_id: null, owner_id: null };
 const ADMIN = { name: "Acme", slug: "acme", url: "https://app.example.test/acme", role: "owner" };
 
 type Reply = { status: number; body: unknown };
-type Script = { trust?: unknown; tokens?: Reply[]; projects?: unknown; refuse?: Reply };
+type Script = { trust?: unknown; tokens?: Reply[]; projects?: unknown; projectsReply?: Reply; refuse?: Reply; away?: string };
 type Seen = { tools: { name: string; args: Record<string, unknown> }[]; tokenPolls: { request_code: string }[]; headers: { path: string; headers: IncomingHttpHeaders }[] };
 
 async function fakeTesna(script: Script = {}) {
   const seen: Seen = { tools: [], tokenPolls: [], headers: [] };
   const queue = [...(script.tokens ?? [])];
+  const trusts = Array.isArray(script.trust) ? [...script.trust] : undefined;
+  const nextTrust = () => (trusts ? (trusts.length > 1 ? trusts.shift() : trusts[0]) : script.trust);
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       seen.headers.push({ path: req.url ?? "", headers: req.headers });
       const send = (status: number, data: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(data));
-      if (req.url === "/api/v1/projects") return send(200, script.projects ?? { projects: [{ key: "TES", name: "Tesna" }], workspace: ADMIN });
+      if (req.url === "/api/v1/projects") return script.projectsReply ? send(script.projectsReply.status, script.projectsReply.body) : send(200, script.projects ?? { projects: [{ key: "TES", name: "Tesna" }], workspace: ADMIN });
       if (req.url === "/api/v1/trusted-repositories/token") {
         seen.tokenPolls.push(JSON.parse(body));
         const next = queue.length > 1 ? queue.shift()! : queue[0];
         return next ? send(next.status, next.body) : send(404, { error: "Not found" });
       }
+      if (req.url === "/api/v1/away") return res.writeHead(307, { location: script.away }).end();
+      if (req.url === "/api/v1/same") return res.writeHead(307, { location: "/api/v1/refuse" }).end();
+      if (req.url?.startsWith("/api/v1/stories/")) return send(200, { title: "Pay with a gift card", test_cases: [{ title: "Covers part of the order", test_key: "tes-1.part" }] });
+      if (req.url?.startsWith("/api/v1/runs/ingest")) return send(201, { matched: 1 });
       if (req.url === "/api/v1/refuse") return send(script.refuse?.status ?? 403, script.refuse?.body);
       if (req.url === "/api/v1/mcp") {
         const { name, arguments: args } = JSON.parse(body).params;
         seen.tools.push({ name, args });
-        const answer = (name === "trust_repository" ? script.trust : {}) as { rpcError?: string; toolError?: string } | undefined;
+        const answer = (name === "trust_repository" ? nextTrust() : {}) as { rpcError?: string; toolError?: string } | undefined;
         if (answer?.rpcError) return send(200, { jsonrpc: "2.0", id: 1, error: { code: -32602, message: answer.rpcError } });
         if (answer?.toolError) return send(200, { result: { isError: true, content: [{ type: "text", text: answer.toolError }] } });
         return send(200, { result: { content: [{ type: "text", text: JSON.stringify(answer ?? {}) }] } });
@@ -229,8 +237,8 @@ test("a job can ask GitHub for an identity token for the Tesna address, and says
 
 const REFUSALS: [number, string, RegExp, number][] = [
   [401, "invalid_token", /^Tesna didn't accept this job's GitHub identity token\. Check that the job has `permissions: id-token: write` and that TESNA_URL is the Tesna address you ran `tesna init --ci` against\.$/, EXIT.usage],
-  [403, "repository_not_trusted", /^acme\/shop isn't trusted by a Tesna project, or the binding code in the workflow is missing, wrong or already used\. Run `npx @tesna-dev\/cli init --ci` in the repository, approve the link it prints, and commit the workflow it writes\.$/, EXIT.failed],
-  [403, "name_mismatch", /^acme\/shop isn't the name that was approved, so Tesna cancelled that approval\. Run `npx @tesna-dev\/cli init --ci --repository acme\/shop` with the name GitHub shows now, approve the link, and commit the workflow it writes\.$/, EXIT.failed],
+  [403, "repository_not_trusted", /^acme\/shop isn't trusted by a Tesna project, or the binding code in the workflow is missing, wrong, expired \(a code works for one day\) or already used\. Run `npx @tesna-dev\/cli init --ci` in the repository: it asks Tesna again, you approve the link, and it updates the binding code in the workflow, which you commit\. If Tesna answers that the repository is already trusted, a workspace owner or admin revokes its entry in Settings > API keys first \(for example after the repository was deleted and re-created\), then run it again\.$/, EXIT.failed],
+  [403, "name_mismatch", /^acme\/shop isn't the name that was approved, so Tesna cancelled that approval\. Run `npx @tesna-dev\/cli init --ci --repository acme\/shop` with the name GitHub shows now, approve the link, and commit the workflow it updates\.$/, EXIT.failed],
   [403, "repository_changed", /^acme\/shop changed owner since Tesna trusted it, so Tesna no longer trusts it\. A workspace owner or admin revokes the old entry in Settings > API keys, then run `npx @tesna-dev\/cli init --ci` again\.$/, EXIT.failed],
   [403, "event_not_allowed", /^Tesna doesn't take results from pull_request_target runs\. Run tesna prove on pull_request, push or workflow_dispatch\.$/, EXIT.failed],
   [403, "commit_mismatch", /^Tesna only takes results from this run for the commit the run is for\. Run tesna prove on the commit the workflow checked out, before anything moves it to another one\.$/, EXIT.failed],
@@ -259,14 +267,14 @@ test("in a job without a key, request sends GitHub's token as the bearer and the
   Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: ` ${BINDING} ` });
   delete process.env.TESNA_TOKEN;
   try {
-    const res = await request("/api/v1/refuse");
+    const res = await request("/api/v1/refuse", {}, { keyless: true });
     assert.equal(res.status, 200);
     const sent = seen.headers.at(-1)!.headers;
     assert.equal(sent.authorization, "Bearer eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln");
     assert.equal(sent["x-tesna-binding"], BINDING);
     assert.equal(github.calls[0].audience, process.env.TESNA_URL);
     process.env.TESNA_BINDING = "";
-    await request("/api/v1/refuse");
+    await request("/api/v1/refuse", {}, { keyless: true });
     assert.equal(seen.headers.at(-1)!.headers["x-tesna-binding"], undefined);
   } finally {
     for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
@@ -280,7 +288,7 @@ test("a key still wins, and then GitHub is never asked and no binding header is 
   const { server, seen } = await fakeTesna({ refuse: { status: 200, body: {} } });
   Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: BINDING, TESNA_TOKEN: "tsn_key" });
   try {
-    await request("/api/v1/refuse");
+    await request("/api/v1/refuse", {}, { keyless: true });
     assert.equal(seen.headers.at(-1)!.headers.authorization, "Bearer tsn_key");
     assert.equal(seen.headers.at(-1)!.headers["x-tesna-binding"], undefined);
     assert.equal(github.calls.length, 0);
@@ -300,10 +308,10 @@ test("each refusal reaches the person as its sentence, and an ordinary 403 is le
   try {
     for (const [status, code, sentence, exit] of REFUSALS) {
       Object.assign(refuse, { status, body: { error: "server words", code } });
-      await assert.rejects(request("/api/v1/refuse"), (e: { code: number; message: string }) => sentence.test(e.message) && e.code === exit, code);
+      await assert.rejects(request("/api/v1/refuse", {}, { keyless: true }), (e: { code: number; message: string }) => sentence.test(e.message) && e.code === exit, code);
     }
     Object.assign(refuse, { status: 403, body: { error: "This key can't reach that project" } });
-    assert.equal((await request("/api/v1/refuse")).status, 403);
+    assert.equal((await request("/api/v1/refuse", {}, { keyless: true })).status, 403);
   } finally {
     for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_REPOSITORY", "GITHUB_EVENT_NAME"]) delete process.env[key];
     server.close();
@@ -318,13 +326,13 @@ test("a job with neither a key nor an identity token says how to get one and tha
   process.env.GITHUB_ACTIONS = "true";
   try {
     await assert.rejects(
-      request("/api/v1/refuse"),
+      request("/api/v1/refuse", {}, { keyless: true }),
       (e: { code: number; message: string }) =>
         e.code === EXIT.usage &&
         e.message === "This job has no credentials for Tesna. Add `permissions: id-token: write` to the job and run `npx @tesna-dev/cli init --ci` to trust this repository, or set the TESNA_TOKEN secret. Pull requests from forks get no GitHub identity token, so Tesna prove can't run on them.",
     );
     delete process.env.GITHUB_ACTIONS;
-    await assert.rejects(request("/api/v1/refuse"), (e: { message: string }) => /^Not signed in\./.test(e.message));
+    await assert.rejects(request("/api/v1/refuse", {}, { keyless: true }), (e: { message: string }) => /^Not signed in\./.test(e.message));
   } finally {
     delete process.env.GITHUB_ACTIONS;
     server.close();
@@ -332,7 +340,7 @@ test("a job with neither a key nor an identity token says how to get one and tha
 });
 
 test("init --ci without a terminal prints the approval link, stops with exit 1, and a second run collects the code and writes the workflow", async () => {
-  const { server, seen } = await fakeTesna({ trust: WAITING, tokens: [PENDING, APPROVED] });
+  const { server, seen } = await fakeTesna({ trust: [WAITING, BOUND], tokens: [PENDING, APPROVED] });
   try {
     await inRepo(async (dir) => {
       const first = await transcript(() => run(["init", "--ci"]));
@@ -370,9 +378,9 @@ test("init --ci without a terminal prints the approval link, stops with exit 1, 
 
       const third = await transcript(() => run(["init", "--ci"]));
       assert.equal(third.code, EXIT.ok);
-      assert.match(third.out, /Nothing to write: everything is already set up\.\n\n\.github\/workflows\/tesna\.yml already runs tesna prove\./);
+      assert.match(third.out, /Nothing to write: everything is already set up\.\n\n\.github\/workflows\/tesna\.yml already runs tesna prove, and Tesna already trusts acme\/shop for project TES, so nothing changed\./);
       assert.equal(seen.tokenPolls.length, 2);
-      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 2);
       assert.equal(await read(dir, ".github/workflows/tesna.yml"), yml);
     });
   } finally {
@@ -465,25 +473,22 @@ test("the saved request is only picked up for the same repository and the same T
   }
 });
 
+const GITHUB_REMOTE = "https://github.com/acme/shop.git";
+
 const FALLBACKS: [string, Script, string | null, RegExp][] = [
-  ["a Tesna that doesn't list the tool", { trust: { rpcError: "Unknown tool: trust_repository" } }, "https://github.com/acme/shop.git", /^This Tesna doesn't offer keyless CI, so the workflow uses a CI key\.\nAdded \.github\/workflows\/tesna\.yml: it runs tesna prove on every pull request\. It needs a CI key:\n/m],
-  ["a Tesna that answers something else", {}, "https://github.com/acme/shop.git", /^This Tesna doesn't offer keyless CI, so the workflow uses a CI key\.$/m],
-  ["a member who is not an admin, told by the server", { trust: { toolError: "Only workspace owners and admins can trust repositories." } }, "https://github.com/acme/shop.git", /^Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key\.$/m],
-  ["a member who is not an admin, told by the role", { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace: { ...ADMIN, role: "member" } } }, "https://github.com/acme/shop.git", /^Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key\.$/m],
-  ["a token that can only read", { trust: { toolError: "This token is read only. Create one that can update progress in Settings · Agents." } }, "https://github.com/acme/shop.git", /^Your saved sign-in can't ask Tesna to trust a repository\. Run `tesna login` again for that\. The workflow uses a CI key\.$/m],
-  ["a repository trusted by another project", { trust: { toolError: "acme/shop is already trusted by project CHE. A repository can be trusted by one project per workspace: revoke it in Settings > API keys first." } }, "https://github.com/acme/shop.git", /^Tesna wouldn't take the request to trust acme\/shop: acme\/shop is already trusted by project CHE\. A repository can be trusted by one project per workspace: revoke it in Settings > API keys first\. The workflow uses a CI key\.$/m],
-  ["a folder with no GitHub remote", { trust: WAITING }, null, /^Keyless CI needs the GitHub repository's name, and this folder has no github\.com remote called origin \(pass --repository owner\/name\), so the workflow uses a CI key\.$/m],
-  ["a remote that is not GitHub", { trust: WAITING }, "https://gitlab.com/acme/shop.git", /^Keyless CI needs the GitHub repository's name/m],
-  ["a request declined in the browser", { trust: WAITING, tokens: [{ status: 403, body: { error: "declined" } }] }, "https://github.com/acme/shop.git", /^The request to trust acme\/shop was declined in the browser, so the workflow uses a CI key\.$/m],
+  ["a Tesna that doesn't list the tool", { trust: { rpcError: "Unknown tool: trust_repository" } }, GITHUB_REMOTE, /^This Tesna doesn't offer keyless CI, so the workflow uses a CI key\.\nAdded \.github\/workflows\/tesna\.yml: it runs tesna prove on every pull request\. It needs a CI key:\n/m],
+  ["a Tesna that answers something else", {}, GITHUB_REMOTE, /^This Tesna doesn't offer keyless CI, so the workflow uses a CI key\.$/m],
+  ["a member who is not an admin, told by the server", { trust: { toolError: "Only workspace owners and admins can trust repositories." } }, GITHUB_REMOTE, /^Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key\.$/m],
+  ["a member who is not an admin, told by the role", { projects: { projects: [{ key: "TES", name: "Tesna" }], workspace: { ...ADMIN, role: "member" } } }, GITHUB_REMOTE, /^Only a workspace owner or admin can trust a repository, and you aren't one here, so the workflow uses a CI key\.$/m],
+  ["a token that can only read", { trust: { toolError: "This token is read only. Create one that can update progress in Settings · Agents." } }, GITHUB_REMOTE, /^Your saved sign-in can't ask Tesna to trust a repository \(run `tesna login` again for that\), so the workflow uses a CI key\.$/m],
 ];
 
-test("init --ci falls back to the key instructions and says why in one line", async () => {
+test("init --ci falls back to the key instructions only when keyless truly isn't available, and says why in one line", async () => {
   for (const [name, script, remote, why] of FALLBACKS) {
     const { server } = await fakeTesna(script);
     try {
       await inRepo(async (dir) => {
-        let res = await transcript(() => run(["init", "--ci"]));
-        if (res.code !== EXIT.ok) res = await transcript(() => run(["init", "--ci"]));
+        const res = await transcript(() => run(["init", "--ci"]));
         assert.equal(res.code, EXIT.ok, name);
         assert.match(res.out, why, name);
         assert.match(res.out, /It needs a CI key:\n {2}Create the CI key: https:\/\/app\.example\.test\/acme\/settings\/api-keys\?new=ci&name=[^\n]+\n {2}Store it as a repository secret: {2}gh secret set TESNA_TOKEN/, name);
@@ -495,6 +500,78 @@ test("init --ci falls back to the key instructions and says why in one line", as
     } finally {
       server.close();
     }
+  }
+});
+
+const AGAIN = "Run `npx @tesna-dev/cli init --ci` again when that is sorted out.";
+const NOT_FINISHED: [string, Script, string | null, RegExp][] = [
+  ["a rate limit", { trust: { toolError: "Too many trust requests for this workspace. Try again in 42 minutes." } }, GITHUB_REMOTE, new RegExp(`^Not finished: Tesna wouldn't take the request to trust acme/shop: Too many trust requests for this workspace\\. Try again in 42 minutes\\. No workflow was written\\. ${AGAIN.replace(/[.`/]/g, "\\$&")}$`, "m")],
+  ["the entry cap", { trust: { toolError: "This workspace already has 25 trusted repositories and pending requests. Revoke or decline some in Settings > API keys first." } }, GITHUB_REMOTE, /^Not finished: Tesna wouldn't take the request to trust acme\/shop: This workspace already has 25 trusted repositories and pending requests\. Revoke or decline some in Settings > API keys first\. No workflow was written\. Run `npx @tesna-dev\/cli init --ci` again when that is sorted out\.$/m],
+  ["another request at the same moment", { trust: { toolError: "Another request for acme/shop was made at the same moment. Try again." } }, GITHUB_REMOTE, /^Not finished: Tesna wouldn't take the request to trust acme\/shop: Another request for acme\/shop was made at the same moment\. Try again\. No workflow was written\. Run `npx @tesna-dev\/cli init --ci` again when that is sorted out\.$/m],
+  ["a repository another project trusts", { trust: { toolError: "acme/shop is already trusted by project CHE. A repository can be trusted by one project per workspace: revoke it in Settings > API keys first." } }, GITHUB_REMOTE, /^Not finished: Tesna wouldn't take the request to trust acme\/shop: acme\/shop is already trusted by project CHE\. A repository can be trusted by one project per workspace: revoke it in Settings > API keys first\. No workflow was written\. Run `npx @tesna-dev\/cli init --ci` again when that is sorted out\.$/m],
+  ["a folder with no remote", { trust: WAITING }, null, /^Not finished: Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github\.com address the CLI can read \(a host alias such as git@work:acme\/shop\.git isn't\)\. Run `npx @tesna-dev\/cli init --ci --repository owner\/name` with the name GitHub shows\. No workflow was written\.$/m],
+  ["a remote that is not GitHub", { trust: WAITING }, "https://gitlab.com/acme/shop.git", /^Not finished: Keyless CI needs the GitHub repository's name/m],
+  ["an ssh alias for GitHub", { trust: WAITING }, "git@gh-work:acme/shop.git", /^Not finished: Keyless CI needs the GitHub repository's name.*--repository owner\/name/m],
+  ["a request declined in the browser", { trust: WAITING, tokens: [{ status: 403, body: { error: "declined" } }] }, GITHUB_REMOTE, /^Not finished: The request to trust acme\/shop was declined in the browser, so no workflow was written\. Run `npx @tesna-dev\/cli init --ci` to ask again, and have a workspace owner or admin approve the new link\.$/m],
+];
+
+test("every other refusal is not finished: exit 1, no workflow, no key instructions, and the exact next step", async () => {
+  for (const [name, script, remote, why] of NOT_FINISHED) {
+    const { server } = await fakeTesna(script);
+    try {
+      await inRepo(async (dir) => {
+        let res = await transcript(() => run(["init", "--ci"]));
+        if (name === "a request declined in the browser") res = await transcript(() => run(["init", "--ci"]));
+        assert.equal(res.code, EXIT.failed, name);
+        assert.match(res.out, why, name);
+        assert.doesNotMatch(res.out, /CI key|Nothing to write: everything is already set up/, name);
+        assert.equal(existsSync(join(dir, ".github", "workflows", "tesna.yml")), false, name);
+        assert.match(res.out, /Wrote tesna\.yaml|Nothing written yet/, name);
+      }, remote);
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("a rate-limited first ask is not finished, and the rerun asks again and finishes", async () => {
+  const { server, seen } = await fakeTesna({ trust: [{ toolError: "Too many trust requests for this workspace. Try again in 3 minutes." }, WAITING], tokens: [APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const first = await transcript(() => run(["init", "--ci"]));
+      assert.equal(first.code, EXIT.failed);
+      assert.equal(existsSync(join(dir, ".github", "workflows", "tesna.yml")), false);
+      assert.equal(existsSync(pendingFile(dir)), false);
+      const second = await transcript(() => run(["init", "--ci"]));
+      assert.equal(second.code, EXIT.failed);
+      assert.match(second.out, /Not finished: Tesna is waiting/);
+      const third = await transcript(() => run(["init", "--ci"]));
+      assert.equal(third.code, EXIT.ok);
+      assert.match(await read(dir, ".github/workflows/tesna.yml"), new RegExp(`binding: "${BINDING}"`));
+      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 2);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("an ssh alias remote is not finished, and --repository gives the name that finishes it", async () => {
+  const { server, seen } = await fakeTesna({ trust: WAITING, tokens: [APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const first = await transcript(() => run(["init", "--ci"]));
+      assert.equal(first.code, EXIT.failed);
+      assert.equal(seen.tools.some((t) => t.name === "trust_repository"), false);
+      const asked = await transcript(() => run(["init", "--ci", "--repository", "acme/shop"]));
+      assert.equal(asked.code, EXIT.failed);
+      assert.match(asked.out, /Not finished: Tesna is waiting/);
+      assert.match(asked.out, /Then run this again to write \.github\/workflows\/tesna\.yml:\n {2}npx @tesna-dev\/cli init --ci --repository acme\/shop/);
+      const done = await transcript(() => run(["init", "--ci", "--repository", "acme/shop"]));
+      assert.equal(done.code, EXIT.ok);
+      assert.match(await read(dir, ".github/workflows/tesna.yml"), new RegExp(`binding: "${BINDING}"`));
+    }, "git@gh-work:acme/shop.git");
+  } finally {
+    server.close();
   }
 });
 
@@ -536,7 +613,7 @@ test("an approval whose one-time code is already gone is reported, not papered o
     await inRepo(async (dir) => {
       const res = await transcript(() => run(["init", "--ci"]));
       assert.equal(res.code, EXIT.failed);
-      assert.match(res.out, /Not finished: Tesna already has an approval for acme\/shop that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again\. A workspace owner or admin revokes it in Settings > API keys, then run `npx @tesna-dev\/cli init --ci` again\./);
+      assert.match(res.out, /Not finished: Tesna already has an approval for acme\/shop that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again\. A workspace owner or admin revokes it in Settings > API keys, then run `npx @tesna-dev\/cli init --ci` again\. Left alone, it stops counting a day after the code was issued, and `npx @tesna-dev\/cli init --ci` then asks again\./);
       assert.equal(existsSync(join(dir, ".github", "workflows", "tesna.yml")), false);
     });
   } finally {
@@ -557,7 +634,7 @@ test("a binding code that is not shaped like one is never written to a file", as
   }
 });
 
-test("init --ci --dry-run asks Tesna for nothing and an existing workflow is left alone", async () => {
+test("init --ci --dry-run asks Tesna for nothing, with or without a workflow", async () => {
   const { server, seen } = await fakeTesna({ trust: WAITING });
   try {
     await inRepo(async (dir) => {
@@ -568,7 +645,7 @@ test("init --ci --dry-run asks Tesna for nothing and an existing workflow is lef
       await mkdir(join(dir, ".github", "workflows"), { recursive: true });
       const mine = workflow(dir, "", "", { binding: BINDING });
       await writeFile(join(dir, ".github", "workflows", "tesna.yml"), mine);
-      const res = await transcript(() => run(["init", "--ci"]));
+      const res = await transcript(() => run(["init", "--ci", "--dry-run"]));
       assert.equal(res.code, EXIT.ok);
       assert.match(res.out, /\.github\/workflows\/tesna\.yml already runs tesna prove\./);
       assert.equal(seen.tools.some((t) => t.name === "trust_repository"), false);
@@ -606,9 +683,9 @@ test("doctor says whether CI is keyless or key-based and flags what is missing",
       assert.deepEqual(got.texts, [
         "ok: CI: .github/workflows/tesna.yml runs tesna prove",
         "ok: CI is keyless: GitHub vouches for each run, so there is no CI key and no secret",
-        "warn: The workflow has no binding code. Without one, a repository that Tesna hasn't bound yet is refused on its first run",
+        "ok: The workflow has no binding code, which is right once Tesna has bound the repository on its first run",
       ]);
-      assert.ok(got.fixes.includes("If runs are refused as not trusted, delete .github/workflows/tesna.yml and run npx @tesna-dev/cli init --ci again"));
+      assert.ok(got.fixes.includes("If a run is refused as not trusted, run npx @tesna-dev/cli init --ci again: it asks Tesna and puts a new binding code in this file"));
 
       await writeFile(file, workflow(dir, "", "x", { binding: BINDING }).replace("      id-token: write\n", ""));
       got = await check();
@@ -663,6 +740,440 @@ test("collecting maps each answer to a state, and a throttled poll is just not y
   const { server, url } = await fakeTesna({ tokens: [{ status: 503, body: {} }] });
   try {
     await assert.rejects(collectBinding(url, "code"), (e: { code: number }) => e.code === EXIT.unreachable);
+  } finally {
+    server.close();
+  }
+});
+
+const OLD_BINDING = "b2xkYmluZGluZ2NvZGUxMjM0NTY3";
+const TEST_COMMAND = "npx vitest run {files} --reporter=junit --outputFile={junit}";
+
+async function keylessWorkflowIn(dir: string, binding: string | null = OLD_BINDING) {
+  await mkdir(join(dir, ".github", "workflows"), { recursive: true });
+  const text = workflow(dir, "", TEST_COMMAND, { binding: binding ?? undefined });
+  await writeFile(join(dir, ".github", "workflows", "tesna.yml"), text);
+  return text;
+}
+
+const differing = (before: string, after: string) => {
+  const a = before.split("\n");
+  const b = after.split("\n");
+  return a.length === b.length ? b.filter((line, i) => line !== a[i]) : ["(line count changed)"];
+};
+
+test("init --ci on a keyless workflow whose binding code ran out asks Tesna again and rewrites only the binding line", async () => {
+  const { server, seen } = await fakeTesna({ trust: [WAITING, BOUND], tokens: [PENDING, APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const before = await keylessWorkflowIn(dir);
+      const first = await transcript(() => run(["init", "--ci"]));
+      assert.equal(first.code, EXIT.failed);
+      assert.match(first.out, /Not finished: Tesna is waiting for a workspace owner or admin to approve it\./);
+      assert.match(first.out, /Then run this again to update \.github\/workflows\/tesna\.yml:\n {2}npx @tesna-dev\/cli init --ci\n/);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), before);
+      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+
+      const still = await transcript(() => run(["init", "--ci"]));
+      assert.equal(still.code, EXIT.failed);
+      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), before);
+
+      const done = await transcript(() => run(["init", "--ci"]));
+      assert.equal(done.code, EXIT.ok);
+      assert.match(done.out, /\nUpdated \.github\/workflows\/tesna\.yml: just the binding code changed\. Commit it as it is, push, and open or update a pull request\. The code works for one day: if no run uses it by then, run `npx @tesna-dev\/cli init --ci` again\.\n/);
+      const after = await read(dir, ".github/workflows/tesna.yml");
+      assert.deepEqual(differing(before, after), [`          binding: "${BINDING}"`]);
+      assert.doesNotMatch(done.out + done.err + first.out + first.err, new RegExp(`${BINDING}|${OLD_BINDING}|secret-request-code`));
+      assert.equal(existsSync(pendingFile(dir)), false);
+
+      const settled = await transcript(() => run(["init", "--ci"]));
+      assert.equal(settled.code, EXIT.ok);
+      assert.match(settled.out, /\.github\/workflows\/tesna\.yml already runs tesna prove, and Tesna already trusts acme\/shop for project TES, so nothing changed\. If runs are still refused as not trusted or as changed owner \(the repository was deleted and re-created, or moved to another owner\), a workspace owner or admin revokes its entry in Settings > API keys, then run `npx @tesna-dev\/cli init --ci` again\./);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), after);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a workflow written after the repository was bound gets its new binding code added, and nothing else changes", async () => {
+  const { server } = await fakeTesna({ trust: WAITING, tokens: [APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const before = await keylessWorkflowIn(dir, null);
+      await transcript(() => run(["init", "--ci"]));
+      const done = await transcript(() => run(["init", "--ci"]));
+      assert.equal(done.code, EXIT.ok);
+      assert.equal((await read(dir, ".github/workflows/tesna.yml")).replace(`        with:\n          binding: "${BINDING}"\n`, ""), before);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a keyless workflow whose repository Tesna already trusts is left exactly as it is, and says so", async () => {
+  for (const [name, trust, line] of [
+    ["bound", BOUND, /already trusts acme\/shop for project TES, so nothing changed\./],
+    ["approved but not yet used", UNBOUND, /Tesna has an approval for acme\/shop that no run has used yet, and the binding code in the workflow works for one day after it was issued, so nothing changed\. Commit and push the workflow\. If no run uses the code in time, run `npx @tesna-dev\/cli init --ci` again\./],
+  ] as const) {
+    const { server } = await fakeTesna({ trust });
+    try {
+      await inRepo(async (dir) => {
+        const before = await keylessWorkflowIn(dir);
+        const res = await transcript(() => run(["init", "--ci"]));
+        assert.equal(res.code, EXIT.ok, name);
+        assert.match(res.out, line, name);
+        assert.doesNotMatch(res.out, /Nothing to write: everything is already set up\.\n\nNot finished/, name);
+        assert.equal(await read(dir, ".github/workflows/tesna.yml"), before, name);
+      });
+    } finally {
+      server.close();
+    }
+  }
+});
+
+test("an existing key-based workflow is left alone with one line on how to switch, and Tesna isn't asked", async () => {
+  const { server, seen } = await fakeTesna({ trust: WAITING });
+  try {
+    await inRepo(async (dir) => {
+      await mkdir(join(dir, ".github", "workflows"), { recursive: true });
+      const mine = workflow(dir, "", TEST_COMMAND);
+      await writeFile(join(dir, ".github", "workflows", "tesna.yml"), mine);
+      const res = await transcript(() => run(["init", "--ci"]));
+      assert.equal(res.code, EXIT.ok);
+      assert.match(res.out, /\n\.github\/workflows\/tesna\.yml already runs tesna prove with a CI key, so init left it alone\. To switch to keyless CI, delete \.github\/workflows\/tesna\.yml and run `npx @tesna-dev\/cli init --ci` again\.\n/);
+      assert.equal(seen.tools.some((t) => t.name === "trust_repository"), false);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), mine);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a keyless workflow that keeps its code where init can't rewrite it is reported before Tesna is asked", async () => {
+  const { server, seen } = await fakeTesna({ trust: WAITING });
+  try {
+    await inRepo(async (dir) => {
+      await mkdir(join(dir, ".github", "workflows"), { recursive: true });
+      const mine = "on: pull_request\njobs:\n  prove:\n    permissions:\n      id-token: write\n    steps:\n      - run: npx @tesna-dev/cli prove\n        env:\n          TESNA_BINDING: ${{ secrets.TESNA_BINDING_CODE }}\n";
+      await writeFile(join(dir, ".github", "workflows", "tesna.yml"), mine);
+      const res = await transcript(() => run(["init", "--ci"]));
+      assert.equal(res.code, EXIT.failed);
+      assert.match(res.out, /Not finished: \.github\/workflows\/tesna\.yml keeps its binding code where init can't rewrite it, so it asked Tesna for nothing and changed nothing\. Delete the file and run `npx @tesna-dev\/cli init --ci` to write a new one\./);
+      assert.equal(seen.tools.some((t) => t.name === "trust_repository"), false);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), mine);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a name Tesna cancelled is asked for again with --repository, and the new code goes into the same file", async () => {
+  const { server, seen } = await fakeTesna({ trust: { ...WAITING, repository: "acme/renamed" }, tokens: [APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const before = await keylessWorkflowIn(dir);
+      await transcript(() => run(["init", "--ci", "--repository", "acme/renamed"]));
+      assert.deepEqual(seen.tools.find((t) => t.name === "trust_repository")?.args, { project: "TES", repository: "acme/renamed" });
+      const done = await transcript(() => run(["init", "--ci", "--repository", "acme/renamed"]));
+      assert.equal(done.code, EXIT.ok);
+      assert.deepEqual(differing(before, await read(dir, ".github/workflows/tesna.yml")), [`          binding: "${BINDING}"`]);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a refusal on an existing keyless workflow says the workflow was not changed", async () => {
+  const { server } = await fakeTesna({ trust: { toolError: "Too many trust requests for this workspace. Try again in 42 minutes." } });
+  try {
+    await inRepo(async (dir) => {
+      const before = await keylessWorkflowIn(dir);
+      const res = await transcript(() => run(["init", "--ci"]));
+      assert.equal(res.code, EXIT.failed);
+      assert.match(res.out, /^Not finished: Tesna wouldn't take the request to trust acme\/shop: Too many trust requests for this workspace\. Try again in 42 minutes\. The workflow was not changed\. Run `npx @tesna-dev\/cli init --ci` again when that is sorted out\.$/m);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), before);
+    });
+  } finally {
+    server.close();
+  }
+  const notOffered = await fakeTesna({ trust: { rpcError: "Unknown tool: trust_repository" } });
+  try {
+    await inRepo(async (dir) => {
+      const before = await keylessWorkflowIn(dir);
+      const res = await transcript(() => run(["init", "--ci"]));
+      assert.equal(res.code, EXIT.failed);
+      assert.match(res.out, /^Not finished: This Tesna doesn't offer keyless CI, so init can't renew the binding code\. The workflow was not changed\.$/m);
+      assert.equal(await read(dir, ".github/workflows/tesna.yml"), before);
+    });
+  } finally {
+    notOffered.server.close();
+  }
+});
+
+test("agent commands in a keyless job never ask GitHub for a token or send one, and say they need a sign-in", async () => {
+  const github = await fakeGithub();
+  const { server, seen } = await fakeTesna();
+  Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: BINDING, GITHUB_ACTIONS: "true" });
+  delete process.env.TESNA_TOKEN;
+  process.env.XDG_CONFIG_HOME = "/nonexistent-tesna-test";
+  try {
+    for (const argv of [["todo"], ["story", "TES-1"], ["start", "TES-1"], ["agree"], ["agree", "TES-1", "1"]]) {
+      await assert.rejects(
+        run(argv),
+        (e: { code: number; message: string }) => e.code === EXIT.usage && e.message === "Agent commands need a Tesna sign-in (`tesna login`) or an agent token in TESNA_TOKEN. A GitHub Actions job's identity token only works for `tesna prove`.",
+        argv.join(" "),
+      );
+    }
+    assert.equal(github.calls.length, 0);
+    assert.equal(seen.headers.length, 0);
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING", "GITHUB_ACTIONS"]) delete process.env[key];
+    server.close();
+    github.server.close();
+  }
+});
+
+test("a JSON-RPC style refusal never prints as [object Object]", async () => {
+  const github = await fakeGithub();
+  const refuse: Reply = { status: 401, body: { jsonrpc: "2.0", id: null, error: { code: -32001, message: "This agent token is invalid or was revoked." } } };
+  const { server } = await fakeTesna({ refuse });
+  Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t" });
+  delete process.env.TESNA_TOKEN;
+  try {
+    await assert.rejects(request("/api/v1/refuse", {}, { keyless: true }), (e: { message: string }) => e.message === "Tesna refused this job's GitHub identity token: This agent token is invalid or was revoked. Check that the job has `permissions: id-token: write`.");
+    Object.assign(refuse, { body: { error: { code: 1 } } });
+    await assert.rejects(request("/api/v1/refuse", {}, { keyless: true }), (e: { message: string }) => e.message === "Tesna refused this job's GitHub identity token. Check that the job has `permissions: id-token: write`.");
+    assert.doesNotMatch(refusalError(401, { error: { code: 1 } } as never)?.message ?? "", /object/i);
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN"]) delete process.env[key];
+    server.close();
+    github.server.close();
+  }
+});
+
+async function provableRepo(fn: (dir: string, mark: string) => Promise<void>) {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-keyless-prove-"));
+  const cwd = process.cwd();
+  const mark = join(dir, "..", `${dir.split("/").pop()}.mark`);
+  process.env.XDG_CONFIG_HOME = join(dir, ".config");
+  process.env.TESNA_TEST_MARK = mark;
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
+  await writeFile(join(dir, "package.json"), '{"type":"module"}');
+  await writeFile(join(dir, "tesna.yaml"), "project: TES\ntest: node mark.mjs {junit}\n");
+  await writeFile(join(dir, "mark.mjs"), 'import { appendFileSync, writeFileSync } from "node:fs";\nappendFileSync(process.env.TESNA_TEST_MARK, "ran\\n");\nwriteFileSync(process.argv[2], \'<testsuites><testsuite name="s"><testcase name="tes-1.part covers"/></testsuite></testsuites>\');\n');
+  await writeFile(join(dir, ".gitignore"), ".config\n");
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("commit", "-q", "-m", "start");
+  git("checkout", "-q", "-b", "tes-1-gift-cards");
+  await writeFile(join(dir, "shop.test.js"), "// tes-1.part\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "TES-1");
+  process.chdir(dir);
+  try {
+    await fn(dir, mark);
+  } finally {
+    process.chdir(cwd);
+    delete process.env.TESNA_TEST_MARK;
+    await rm(dir, { recursive: true, force: true });
+    await rm(mark, { force: true });
+  }
+}
+
+test("prove fails at once in a job with no credentials at all, before either test run", async () => {
+  const { server, seen } = await fakeTesna();
+  delete process.env.TESNA_TOKEN;
+  try {
+    await provableRepo(async (_dir, mark) => {
+      process.env.GITHUB_ACTIONS = "true";
+      try {
+        await assert.rejects(
+          transcript(() => run(["prove"])),
+          (e: { code: number; message: string }) => e.code === EXIT.usage && /^This job has no credentials for Tesna\. Add `permissions: id-token: write`/.test(e.message),
+        );
+      } finally {
+        delete process.env.GITHUB_ACTIONS;
+      }
+      assert.equal(existsSync(mark), false);
+      assert.equal(seen.headers.length, 0);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("prove makes one cheap authenticated request first, so a refusal comes before the test runs", async () => {
+  const github = await fakeGithub();
+  const { server, seen } = await fakeTesna({ projectsReply: { status: 403, body: { code: "repository_not_trusted", error: "the server's words" } } });
+  delete process.env.TESNA_TOKEN;
+  Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", GITHUB_REPOSITORY: "acme/shop", TESNA_BINDING: BINDING });
+  try {
+    await provableRepo(async (_dir, mark) => {
+      await assert.rejects(
+        transcript(() => run(["prove"])),
+        (e: { code: number; message: string }) => e.code === EXIT.failed && /^acme\/shop isn't trusted by a Tesna project/.test(e.message),
+      );
+      assert.equal(existsSync(mark), false);
+      assert.deepEqual(seen.headers.map((h) => h.path), ["/api/v1/projects"]);
+    });
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "GITHUB_REPOSITORY", "TESNA_BINDING"]) delete process.env[key];
+    server.close();
+    github.server.close();
+  }
+});
+
+test("with a working key or a working keyless setup, prove still runs both test runs and uploads", async () => {
+  const github = await fakeGithub();
+  const { server, seen } = await fakeTesna();
+  try {
+    for (const mode of ["key", "keyless"]) {
+      seen.headers.length = 0;
+      if (mode === "key") process.env.TESNA_TOKEN = "tsn_key";
+      else {
+        delete process.env.TESNA_TOKEN;
+        Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", TESNA_BINDING: BINDING });
+      }
+      await provableRepo(async (_dir, mark) => {
+        const res = await transcript(() => run(["prove", "--json"]));
+        assert.equal((await readFile(mark, "utf8")).split("\n").filter(Boolean).length, 2, mode);
+        assert.deepEqual(seen.headers.map((h) => h.path.split("?")[0]), ["/api/v1/projects", "/api/v1/stories/TES-1/test-cases", "/api/v1/runs/ingest"], mode);
+        assert.equal(JSON.parse(res.out).uploaded, 1, mode);
+      });
+    }
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
+    server.close();
+    github.server.close();
+  }
+});
+
+test("after the wait runs out, the message drops the link that has expired and says to run it again", async () => {
+  const { server } = await fakeTesna({ trust: { ...WAITING, expires_in: 1 }, tokens: [PENDING] });
+  try {
+    await inRepo(async (dir) => {
+      const { result } = await asTerminal(() => transcript(() => run(["init", "--ci"])));
+      assert.equal(result.code, EXIT.failed);
+      assert.equal(result.err.includes("https://app.example.test/trust/abc"), true);
+      assert.equal(result.out.includes("https://app.example.test/trust/abc"), false);
+      assert.match(result.out, /\nNot finished: nobody approved the request in time, and its link has expired\. Run this again for a new link, then approve that one:\n {2}npx @tesna-dev\/cli init --ci\n/);
+      assert.equal(existsSync(join(dir, ".github", "workflows", "tesna.yml")), false);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("the pending request is shared by every checkout of the repository, so a rerun from another worktree doesn't ask again", async () => {
+  const { server, seen } = await fakeTesna({ trust: WAITING, tokens: [PENDING, APPROVED] });
+  try {
+    await inRepo(async (dir) => {
+      const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
+      git("add", "-A");
+      git("commit", "-q", "-m", "start");
+      const other = `${dir}-other`;
+      git("worktree", "add", "-q", other, "-b", "other");
+      try {
+        await transcript(() => run(["init", "--ci"]));
+        assert.equal(existsSync(pendingFile(dir)), true);
+        process.chdir(other);
+        const again = await transcript(() => run(["init", "--ci"]));
+        assert.equal(again.code, EXIT.failed);
+        assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+        assert.equal(seen.tokenPolls.length, 1);
+        const done = await transcript(() => run(["init", "--ci"]));
+        assert.equal(done.code, EXIT.ok);
+        assert.match(await read(other, ".github/workflows/tesna.yml"), new RegExp(`binding: "${BINDING}"`));
+        assert.equal(existsSync(pendingFile(dir)), false);
+        assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+      } finally {
+        process.chdir(dir);
+        await rm(other, { recursive: true, force: true });
+      }
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a saved request is reused only for the same project as well as the same repository", async () => {
+  const { server, seen } = await fakeTesna({ trust: WAITING, tokens: [PENDING], projects: { projects: [{ key: "TES", name: "Tesna" }, { key: "CHE", name: "Checkout" }], workspace: ADMIN } });
+  try {
+    await inRepo(async () => {
+      await transcript(() => run(["init", "--ci", "--project", "TES"]));
+      await transcript(() => run(["init", "--ci", "--project", "TES"]));
+      assert.equal(seen.tools.filter((t) => t.name === "trust_repository").length, 1);
+      await transcript(() => run(["init", "--ci", "--project", "CHE"]));
+      const asks = seen.tools.filter((t) => t.name === "trust_repository");
+      assert.equal(asks.length, 2);
+      assert.deepEqual(asks[1].args, { project: "CHE", repository: "acme/shop" });
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a request that carries a binding code or identity token never follows a redirect to another origin", async () => {
+  const github = await fakeGithub();
+  const elsewhere: IncomingHttpHeaders[] = [];
+  const other = createServer((req, res) => {
+    elsewhere.push(req.headers);
+    res.writeHead(200, { "content-type": "application/json" }).end("{}");
+  });
+  await new Promise<void>((r) => other.listen(0, "127.0.0.1", r));
+  const away = `http://127.0.0.1:${(other.address() as AddressInfo).port}/collect`;
+  const { server, seen } = await fakeTesna({ away, refuse: { status: 200, body: { ok: true } } });
+  Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", TESNA_BINDING: BINDING });
+  delete process.env.TESNA_TOKEN;
+  try {
+    await assert.rejects(
+      request("/api/v1/away", { method: "POST", body: "{}" }, { keyless: true }),
+      (e: { code: number; message: string }) =>
+        e.code === EXIT.failed &&
+        e.message === `Tesna answered with a redirect to another address (${new URL(away).origin}). The CLI doesn't send a GitHub identity token, a binding code or a request code to another address, so it stopped. Check that TESNA_URL is the address Tesna itself serves.` &&
+        !e.message.includes(BINDING),
+    );
+    assert.deepEqual(elsewhere, []);
+    const res = await request("/api/v1/same", { method: "POST", body: "{}" }, { keyless: true });
+    assert.equal(res.status, 200);
+    const last = seen.headers.at(-1)!;
+    assert.equal(last.path, "/api/v1/refuse");
+    assert.equal(last.headers["x-tesna-binding"], BINDING);
+    assert.match(String(last.headers.authorization), /^Bearer eyJ/);
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
+    server.close();
+    other.close();
+    github.server.close();
+  }
+});
+
+test("keyless auth is refused over plain http to a host that isn't this machine", async () => {
+  const github = await fakeGithub();
+  const { server } = await fakeTesna();
+  Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", TESNA_BINDING: BINDING, TESNA_URL: "http://tesna.example.test" });
+  delete process.env.TESNA_TOKEN;
+  try {
+    await assert.rejects(request("/api/v1/projects", {}, { keyless: true }), (e: { code: number; message: string }) => e.code === EXIT.usage && e.message === "Keyless CI won't send GitHub's identity token or a binding code over plain http to tesna.example.test. Set TESNA_URL to its https address.");
+    assert.equal(github.calls.length, 0);
+  } finally {
+    for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
+    server.close();
+    github.server.close();
+  }
+});
+
+test("a rerun in the waiting state doesn't claim there is nothing to write", async () => {
+  const { server } = await fakeTesna({ trust: WAITING, tokens: [PENDING] });
+  try {
+    await inRepo(async () => {
+      await transcript(() => run(["init", "--ci"]));
+      const again = await transcript(() => run(["init", "--ci"]));
+      assert.equal(again.code, EXIT.failed);
+      assert.doesNotMatch(again.out, /Nothing to write: everything is already set up/);
+      assert.match(again.out, /^Project TES\. Nothing written yet\.\n\nNot finished: /);
+    });
   } finally {
     server.close();
   }

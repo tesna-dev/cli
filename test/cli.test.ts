@@ -138,14 +138,14 @@ test("init --ci adds the workflow once and says how to give it a key", async () 
   try {
     await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }), "package-lock.json": "{}" }, async (dir) => {
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       const yml = await readFile(join(dir, ".github", "workflows", "tesna.yml"), "utf8");
       assert.match(yml, /- run: npm ci\n {6}- uses: tesna-dev\/cli@v0/);
       assert.match(out, /Wrote tesna\.yaml, AGENTS\.md, \.github\/workflows\/tesna\.yml\./);
       assert.match(out, /Added \.github\/workflows\/tesna\.yml[\s\S]*Settings > API keys[\s\S]*gh secret set TESNA_TOKEN/);
       const again = await capture(() => run(["init", "--ci"]));
       assert.match(again, /Nothing to write: everything is already set up\./);
-      assert.match(again, /\.github\/workflows\/tesna\.yml already runs tesna prove\./);
+      assert.match(again, /\.github\/workflows\/tesna\.yml already runs tesna prove with a CI key, so init left it alone\./);
     });
   } finally {
     server.close();
@@ -233,7 +233,7 @@ test("doctor says what is set up and what to fix", async () => {
       assert.match(before, /✓ Signed in to Tesna \(1 project\)/);
       assert.match(before, /✗ No tesna\.yaml with a project here\n {4}npx @tesna-dev\/cli init/);
       assert.match(before, /2 problems to fix\./);
-      await capture(() => run(["init", "--ci", "--hooks"]));
+      await capture(() => run(["init", "--ci", "--hooks", "--repository", "acme/shop"]));
       await writeFile(join(dir, "playwright.config.ts"), "export default {\n  // webServer: { command: 'npm start' },\n};\n");
       const pw = "project: TES\ntest: npx playwright test {files} --reporter=junit\n";
       const jest = await readFile(join(dir, "tesna.yaml"), "utf8");
@@ -1014,7 +1014,7 @@ test("init --ci links to the prefilled CI key dialog when the server names the w
       await mkdir(dir);
       process.chdir(dir);
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       assert.match(out, /It needs a CI key:\n {2}Create the CI key: https:\/\/app\.example\.test\/acme\/settings\/api-keys\?new=ci&name=my%20app\n {2}Store it as a repository secret: {2}gh secret set TESNA_TOKEN\n/);
       assert.doesNotMatch(out, /1\. Create one/);
     });
@@ -1025,7 +1025,7 @@ test("init --ci links to the prefilled CI key dialog when the server names the w
   try {
     await inRepo({}, async (dir) => {
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       assert.match(out, /1\. Create one in Tesna under Settings > API keys[\s\S]*2\. Store it as a repository secret: {2}gh secret set TESNA_TOKEN/);
       assert.doesNotMatch(out, /Create the CI key/);
     });
