@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.021" timestamp="2026-12-15T12:38:47.205671+01:00" hostname=""><testcase classname="test_unittest_style.Tes" name="test_tes_1_k_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">self = &lt;test_unittest_style.Tes testMethod=test_tes_1_k_assert_equal&gt;
+
+    def test_tes_1_k_assert_equal(self):
+&gt;       self.assertEqual(one(), 2)
+E       AssertionError: 1 != 2
+
+test_unittest_style.py:6: AssertionError</failure></testcase></testsuite></testsuites>

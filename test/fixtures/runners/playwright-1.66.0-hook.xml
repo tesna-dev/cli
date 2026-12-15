@@ -1,0 +1,26 @@
+<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="1" time="0.28524">
+<testsuite name="hook.spec.ts" timestamp="2026-12-15T11:35:40.561Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.g hook crash" classname="hook.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/hook-tes-1-g-hook-crash/error-context.md]]
+]]>
+</system-out>
+<error message="setup exploded" type="Error">
+<![CDATA[  hook.spec.ts:3:1 › tes-1.g hook crash ────────────────────────────────────────────────────────────
+
+    Error: setup exploded
+
+      1 | import { test, expect } from "@playwright/test";
+    > 2 | test.beforeEach(() => { throw new Error("setup exploded"); });
+        |                               ^
+      3 | test("tes-1.g hook crash", async () => { expect(1).toBe(1); });
+      4 |
+        at /work/pw/tests/hook.spec.ts:2:31
+
+    Error Context: ../test-results/hook-tes-1-g-hook-crash/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+</testsuites>

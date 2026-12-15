@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="6" skipped="0" tests="6" time="0.026" timestamp="2026-12-15T12:38:47.383602+01:00" hostname=""><testcase classname="test_extra" name="test_tes_1_l_pytest_fail" time="0.000"><failure message="Failed: custom fail">def test_tes_1_l_pytest_fail():
+&gt;       pytest.fail("custom fail")
+E       Failed: custom fail
+
+test_extra.py:5: Failed</failure></testcase><testcase classname="test_extra" name="test_tes_1_m_did_not_raise" time="0.000"><failure message="Failed: DID NOT RAISE ValueError">def test_tes_1_m_did_not_raise():
+&gt;       with pytest.raises(ValueError):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE ValueError
+
+test_extra.py:8: Failed</failure></testcase><testcase classname="test_extra" name="test_tes_1_n_custom_message" time="0.000"><failure message="AssertionError: total should be 2&#10;assert 1 == 2&#10; +  where 1 = one()">def test_tes_1_n_custom_message():
+&gt;       assert one() == 2, "total should be 2"
+E       AssertionError: total should be 2
+E       assert 1 == 2
+E        +  where 1 = one()
+
+test_extra.py:12: AssertionError</failure></testcase><testcase classname="test_extra" name="test_tes_1_o_key_error" time="0.000"><failure message="KeyError: 'x'">def test_tes_1_o_key_error():
+        d = {}
+&gt;       assert d["x"] == 1
+               ^^^^^^
+E       KeyError: 'x'
+
+test_extra.py:16: KeyError</failure></testcase><testcase classname="test_extra" name="test_tes_1_p_name_error" time="0.000"><failure message="NameError: name 'undefined_name' is not defined">def test_tes_1_p_name_error():
+&gt;       assert undefined_name == 1
+               ^^^^^^^^^^^^^^
+E       NameError: name 'undefined_name' is not defined
+
+test_extra.py:19: NameError</failure></testcase><testcase classname="test_extra" name="test_tes_1_q_approx" time="0.000"><failure message="assert 1 == 2 ± 2.0e-06&#10;  &#10;  comparison failed&#10;  Obtained: 1&#10;  Expected: 2 ± 2.0e-06">def test_tes_1_q_approx():
+&gt;       assert one() == pytest.approx(2)
+E       assert 1 == 2 ± 2.0e-06
+E         
+E         comparison failed
+E         Obtained: 1
+E         Expected: 2 ± 2.0e-06
+
+test_extra.py:22: AssertionError</failure></testcase></testsuite></testsuites>

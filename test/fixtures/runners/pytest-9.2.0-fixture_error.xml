@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.020" timestamp="2026-12-15T12:36:48.431455+01:00" hostname=""><testcase classname="test_fixture_error" name="test_tes_1_g_fixture" time="0.000"><error message="failed on setup with &quot;RuntimeError: setup exploded&quot;">@pytest.fixture
+    def boom():
+&gt;       raise RuntimeError("setup exploded")
+E       RuntimeError: setup exploded
+
+test_fixture_error.py:5: RuntimeError</error></testcase></testsuite></testsuites>

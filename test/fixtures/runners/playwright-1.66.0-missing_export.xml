@@ -1,0 +1,26 @@
+<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="1" time="0.297246">
+<testsuite name="missing_export.spec.ts" timestamp="2026-12-15T11:35:38.280Z" hostname="" tests="1" failures="0" skipped="0" time="0.001" errors="1">
+<testcase name="tes-1.c missing export" classname="missing_export.spec.ts" time="0.001">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/missing_export-tes-1-c-missing-export/error-context.md]]
+]]>
+</system-out>
+<error message="(0 , _lib.nope) is not a function" type="TypeError">
+<![CDATA[  missing_export.spec.ts:3:1 › tes-1.c missing export ──────────────────────────────────────────────
+
+    TypeError: (0 , _lib.nope) is not a function
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | import { nope } from "./lib";
+    > 3 | test("tes-1.c missing export", async () => { expect((nope as any)()).toBe(1); });
+        |                                                     ^
+      4 |
+        at /work/pw/tests/missing_export.spec.ts:3:53
+
+    Error Context: ../test-results/missing_export-tes-1-c-missing-export/error-context.md
+]]>
+</error>
+</testcase>
+</testsuite>
+</testsuites>

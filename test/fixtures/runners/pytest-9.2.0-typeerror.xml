@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.020" timestamp="2026-12-15T12:36:48.598861+01:00" hostname=""><testcase classname="test_typeerror" name="test_tes_1_i_calls_missing_attr" time="0.000"><failure message="AttributeError: 'int' object has no attribute 'nothing'">def test_tes_1_i_calls_missing_attr():
+&gt;       assert one().nothing() == 1
+               ^^^^^^^^^^^^^
+E       AttributeError: 'int' object has no attribute 'nothing'
+
+test_typeerror.py:4: AttributeError</failure></testcase></testsuite></testsuites>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.020" timestamp="2026-12-15T12:36:47.856299+01:00" hostname=""><testcase classname="test_import_in_body" name="test_tes_1_h_import_in_body" time="0.000"><failure message="ImportError: cannot import name 'nope' from 'lib' (/work/py/lib.py)">def test_tes_1_h_import_in_body():
+&gt;       from lib import nope
+E       ImportError: cannot import name 'nope' from 'lib' (/work/py/lib.py)
+
+test_import_in_body.py:2: ImportError</failure></testcase></testsuite></testsuites>

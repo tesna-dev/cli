@@ -49,11 +49,26 @@ function failureText(body: string) {
 const UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 const REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
 
-export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp };
+type Crash = (failure: { type: string; message: string; inner: string }) => boolean;
+
+export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; crashed?: Crash[] };
+
+const MATCHER = /expect\(.*?\)\.(?:not\.)?\w+/;
+const CODE_FRAME = /^\s*(?:>\s*)?\d+ \|/;
+const EXCEPTION = /^(?!AssertionError\b|Failed\b)(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?::\s|$)/;
+
+const playwrightCrash: Crash = ({ type, inner }) => {
+  if (type !== "FAILURE") return false;
+  const lines = inner.split("\n").slice(1);
+  const frame = lines.findIndex((l) => CODE_FRAME.test(l) || /^\s+at /.test(l));
+  return !MATCHER.test((frame < 0 ? lines : lines.slice(0, frame)).join("\n"));
+};
+
+const pytestCrash: Crash = ({ type, message }) => type === "" && EXCEPTION.test(message.split(/\n|&#10;/)[0].trim());
 
 function element(body: string, tag: string) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
-  return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`) } : undefined;
+  return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`), inner: unescapeXml((m[2] ?? "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")) } : undefined;
 }
 
 export function parseJUnit(xml: string, failures?: Map<string, string>, rules: Rules = { error: "errored" }) {
@@ -67,7 +82,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     const failure = element(body, "failure");
     const error = element(body, "error");
     const outcome: Outcome = failure
-      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text)
+      ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text) || rules.crashed?.some((crashed) => crashed({ type: attr(failure.attrs, "type"), message: attr(failure.attrs, "message"), inner: failure.inner }))
         ? "errored"
         : "failed"
       : error
@@ -88,11 +103,13 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
 }
 
 export type Case = { story: string; story_title?: string; title: string; test_key: string | null; guard?: boolean; assumed?: boolean };
-export type Kind = "proven" | "guard" | "proves_nothing" | "no_baseline" | "fails" | "not_run" | "not_automated";
+export type Kind = "proven" | "guard" | "proves_nothing" | "no_baseline" | "flaky" | "fails" | "not_run" | "not_automated";
+export type Runs = { before: (Outcome | "missing")[]; after: (Outcome | "missing")[] };
 export type Verdict = Case & {
   verdict: Kind;
   before?: Outcome | "missing";
   after?: Outcome | "missing";
+  runs?: Runs;
   message?: string;
 };
 export type Flag = { kind: string; file: string; detail: string };
@@ -134,6 +151,30 @@ export function judge(cases: Case[], before: Map<string, Outcome>, after: Map<st
   });
 }
 
+export const RERUNS = 2;
+
+export type Reruns = { before: Map<string, Outcome>[]; after: Map<string, Outcome>[] };
+
+const worst = (runs: (Outcome | "missing")[]) => runs.reduce<Outcome | undefined>((a, o) => (o === "missing" ? a : worse(a, o)), undefined) ?? "missing";
+
+export function settle(verdicts: Verdict[], reruns: Reruns): Verdict[] {
+  if (!reruns.before.length && !reruns.after.length) return verdicts;
+  return verdicts.map((v) => {
+    if (v.verdict !== "proven") return v;
+    const side = (first: Verdict["before"], more: Map<string, Outcome>[]) => [first!, ...more.map((m) => find(m, v) ?? ("missing" as const))];
+    const runs = { before: side(v.before, reruns.before), after: side(v.after, reruns.after) };
+    const steady = ([first, ...rest]: (Outcome | "missing")[]) => rest.every((o) => o === first);
+    if (steady(runs.before) && steady(runs.after)) return { ...v, runs };
+    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs };
+  });
+}
+
+export function runCounts(v: Verdict) {
+  if (!v.runs) return "";
+  const count = (runs: (Outcome | "missing")[], outcome: Outcome) => `${outcome} ${runs.filter((o) => o === outcome).length}/${runs.length}`;
+  return `${count(v.runs.before, "failed")} → ${count(v.runs.after, "passed")}`;
+}
+
 export function withFailures(verdicts: Verdict[], failures: Map<string, string>, baseFailures = new Map<string, string>()): Verdict[] {
   return verdicts.map((v) => {
     const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
@@ -151,6 +192,7 @@ export const LABEL: Record<Kind, string> = {
   guard: "guard: still passes",
   proves_nothing: "proves nothing: passes even without the change",
   no_baseline: "not proven: it couldn't run without the change, so nothing showed it failing there",
+  flaky: "flaky: it gave different results when run again, so it is not proven",
   fails: "fails on this commit",
   not_run: "no test ran for it",
   not_automated: "not automated yet",
@@ -269,6 +311,18 @@ export async function runTests(
   return new Map<string, Outcome>();
 }
 
+async function rerunFiles(dir: string, files: string[], candidates: Case[]) {
+  const texts = await Promise.all(files.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
+  const picked = new Set<number>();
+  for (const c of candidates) {
+    const needles = [c.test_key, c.title.trim()].filter(Boolean).map((n) => n!.toLowerCase());
+    const found = texts.flatMap((t, i) => (needles.some((n) => t.includes(n)) ? [i] : []));
+    if (!found.length) return files;
+    for (const i of found) picked.add(i);
+  }
+  return files.filter((_, i) => picked.has(i));
+}
+
 export async function proveCommit(opts: {
   base?: string;
   sub: string;
@@ -276,6 +330,8 @@ export async function proveCommit(opts: {
   tests: RegExp;
   install?: string;
   quiet: boolean;
+  cases: (refs: string) => Promise<{ stories: string[]; cases: Case[] }>;
+  rerun: boolean;
   onPhase?: (label: string) => void;
 }) {
   const root = await git(["rev-parse", "--show-toplevel"]);
@@ -309,10 +365,36 @@ export async function proveCommit(opts: {
     opts.onPhase?.("With your change: running the tests (2 of 2)");
     const failures = new Map<string, string>();
     const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
-    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, refs: `${branch}\n${log}` };
+    const refs = `${branch}\n${log}`;
+    const planned = await opts.cases(refs);
+    const candidates = opts.rerun ? judge(planned.cases, before, after).filter((v) => v.verdict === "proven") : [];
+    const reruns: Reruns = { before: [], after: [] };
+    if (candidates.length) {
+      const picked = await rerunFiles(join(afterDir, opts.sub), files, candidates);
+      for (let i = 1; i <= RERUNS; i++) {
+        opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
+        reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, picked, true));
+        reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, picked, true));
+      }
+    }
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, workflows: await changedWorkflows(root, mergeBase, head) };
   } finally {
     for (const d of dirs) await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
+}
+
+export const runsTesna = (text: string) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(text);
+
+async function changedWorkflows(root: string, base: string, head: string) {
+  const rows = (await git(["diff", "--name-status", "-M", base, head, "--", ".github/workflows"], root)).split("\n").filter(Boolean);
+  const show = (ref: string, path: string) => git(["show", `${ref}:${path}`], root).catch(() => "");
+  const changed: string[] = [];
+  for (const row of rows) {
+    const paths = row.split("\t").slice(1).filter((p) => /\.ya?ml$/.test(p));
+    const texts = await Promise.all(paths.flatMap((p) => [show(base, p), show(head, p)]));
+    if (paths.length && texts.some(runsTesna)) changed.push(paths.at(-1)!);
+  }
+  return changed;
 }
 
 export function globToRegex(glob: string) {
@@ -337,13 +419,14 @@ export const DEFAULT_TESTS = "**/*.test.* **/*.spec.* **/__tests__/** **/tests/*
 const COUNT: Record<Exclude<Kind, "proven">, [string, string]> = {
   guard: ["guard still passes", "guards still pass"],
   proves_nothing: ["proves nothing", "prove nothing"],
+  flaky: ["flaky", "flaky"],
   fails: ["fails", "fail"],
   no_baseline: ["test didn't run before", "tests didn't run before"],
   not_run: ["test didn't run", "tests didn't run"],
   not_automated: ["not automated", "not automated"],
 };
 
-const PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_automated"] as const;
+const PROBLEMS = ["proves_nothing", "flaky", "fails", "no_baseline", "not_run", "not_automated"] as const;
 
 export function tally(verdicts: Verdict[]) {
   const agreed = verdicts.filter((v) => !v.assumed);
@@ -364,6 +447,8 @@ export function tally(verdicts: Verdict[]) {
 export const assumedNote = (t: ReturnType<typeof tally>, quote = "") =>
   `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
 
+export const flagsTitle = (flags: Flag[]) => (flags.some((f) => f.kind === "workflow_changed") ? "Changed files worth a look" : "Changed tests worth a look");
+
 export function summaryMarkdown(r: Result) {
   const t = tally(r.verdicts);
   const icon = (v: Verdict) => (isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌");
@@ -376,22 +461,22 @@ export function summaryMarkdown(r: Result) {
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
     ...(t.assumed ? [assumedNote(t, "`"), ""] : []),
-    ...(r.flags?.length ? ["#### Changed tests worth a look", "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : []),
+    ...(r.flags?.length ? [`#### ${flagsTitle(r.flags)}`, "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : []),
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     "",
   ].join("\n");
 }
 
-type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; ignore?: string; ci?: { dep: string; run: string }; node?: number };
+type Runner = { word: string; at?: RegExp; name: string; dep?: string; test?: string; needs?: string; errorIsNoRun?: boolean; noVerdict?: RegExp; crashed?: Crash; ignore?: string; ci?: { dep: string; run: string }; node?: number };
 
 const RUNNERS: Runner[] = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, crashed: playwrightCrash, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -405,7 +490,7 @@ const RUNNERS: Runner[] = [
     node: 24,
   },
   { word: "cypress", name: "Cypress" },
-  { word: "pytest", name: "pytest" },
+  { word: "pytest", name: "pytest", errorIsNoRun: true, crashed: pytestCrash },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true },
 ];
@@ -431,6 +516,7 @@ export function rulesFor(command: string): Rules {
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
+    crashed: found.flatMap((r) => (r.crashed ? [r.crashed] : [])),
   };
 }
 

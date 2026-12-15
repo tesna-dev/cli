@@ -105,6 +105,7 @@ branch added or changed into the base, and runs them in both. Each test case of 
 
 - **proven**: fails without your change, passes with it
 - **proves nothing**: passes even without your change
+- **flaky**: it gave different results when run again, so it is not proven
 - **fails**: fails on your commit
 - **didn't run**: no test with its key ran
 - **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
@@ -115,6 +116,10 @@ still exits `1` when it is not proven, but the "agreed tests proven" counts leav
 `(assumed)`, and the summary says how many are assumed and that nobody has agreed them. One that is not proven is
 still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
+
+Before it calls a test case proven, `prove` runs that case's test files two more times on each side. A proven row
+shows the counts (`failed 3/3 → passed 3/3`); if any run differs, the row reads `flaky` (`failed 1/3 → passed 3/3`),
+is not proven and makes `prove` exit `1`. `tesna demo` does not run them again.
 
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
 may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
@@ -131,11 +136,13 @@ file arguments as patterns, so a test file under a folder such as `app/[id]/` ma
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
 commit shows the first lines of its failure message. A test that could not check anything without your change is
-"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test or
-e2e, which report a failed check or a thrown error as a failure. With e2e, a step its model could not judge
-(`ASSERTION_INCONCLUSIVE`, `MODEL_REFUSED` and the like) counts the same way. Playwright, pytest and other runners
-report a thrown error or a timed-out action as an error too, so there an error counts as a failure, except when
-it says the app did not answer (connection refused). The test runner's own output is hidden; add `--verbose`
+"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test,
+Playwright, pytest or e2e: a thrown error, a failed hook or fixture, an import that did not load and, for
+Playwright and pytest, an exception raised inside the test that is not an assertion. A failed assertion is still a
+failure. With e2e, a step its model could not judge (`ASSERTION_INCONCLUSIVE`, `MODEL_REFUSED` and the like) counts
+the same way. Other runners report a thrown error as a failure, except when it says the app did not answer
+(connection refused). When the branch changes the workflow that runs Tesna, the report adds a note to read that
+change first. The test runner's own output is hidden; add `--verbose`
 to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
 
 `init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a

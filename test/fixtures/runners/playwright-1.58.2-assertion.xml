@@ -1,0 +1,25 @@
+<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="1.066937">
+<testsuite name="assertion.spec.ts" timestamp="2026-12-15T11:36:30.283Z" hostname="" tests="2" failures="1" skipped="0" time="0.004" errors="0">
+<testcase name="tes-1.d assertion" classname="assertion.spec.ts" time="0.002">
+<failure message="assertion.spec.ts:3:5 tes-1.d assertion" type="FAILURE">
+<![CDATA[  assertion.spec.ts:3:5 › tes-1.d assertion ────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | import { one } from "./lib";
+    > 3 | test("tes-1.d assertion", async () => { expect(one()).toBe(2); });
+        |                                                       ^
+      4 | test("tes-1.e passes", async () => { expect(one()).toBe(1); });
+      5 |
+        at /work/pwold/tests/assertion.spec.ts:3:55
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.e passes" classname="assertion.spec.ts" time="0.002">
+</testcase>
+</testsuite>
+</testsuites>

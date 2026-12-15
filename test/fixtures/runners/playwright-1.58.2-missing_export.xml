@@ -1,0 +1,19 @@
+<testsuites id="" name="" tests="1" failures="1" skipped="0" errors="0" time="0.542059">
+<testsuite name="missing_export.spec.ts" timestamp="2026-12-15T11:36:28.978Z" hostname="" tests="1" failures="1" skipped="0" time="0.001" errors="0">
+<testcase name="tes-1.c missing export" classname="missing_export.spec.ts" time="0.001">
+<failure message="missing_export.spec.ts:3:5 tes-1.c missing export" type="FAILURE">
+<![CDATA[  missing_export.spec.ts:3:5 › tes-1.c missing export ──────────────────────────────────────────────
+
+    TypeError: (0 , _lib.nope) is not a function
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | import { nope } from "./lib";
+    > 3 | test("tes-1.c missing export", async () => { expect((nope as any)()).toBe(1); });
+        |                                                          ^
+      4 |
+        at /work/pwold/tests/missing_export.spec.ts:3:58
+]]>
+</failure>
+</testcase>
+</testsuite>
+</testsuites>

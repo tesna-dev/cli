@@ -7,7 +7,7 @@ import { parseJUnit } from "../../../src/prove.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-const MUTATIONS = [
+const MUTATIONS: { breaks: string; file: string; from: string; to: string; by?: string }[] = [
   { breaks: "an error counts as a failed check again", file: "src/prove.ts", from: ": rules.error", to: ': "failed"' },
   { breaks: "an app that did not answer counts as a failed check", file: "src/prove.ts", from: "UNREACHABLE.test(error.text)", to: "false" },
   { breaks: "an app that did not answer, written as a failure, counts as a failed check", file: "src/prove.ts", from: " || REFUSED.test(failure.text)", to: "" },
@@ -27,7 +27,7 @@ const MUTATIONS = [
   { breaks: "withFailures rewrites a verdict", file: "src/prove.ts", from: "if (erroredBefore) return { ...v, message", to: 'if (erroredBefore) return { ...v, verdict: "proven", message' },
   { breaks: "isOk accepts any verdict but fails", file: "src/prove.ts", from: 'v.verdict === "proven" || v.verdict === "guard"', to: 'v.verdict !== "fails"' },
   { breaks: "the upload sends the head outcome as the status", file: "src/cli.ts", from: 'isOk(v) || v.after !== "passed" ? v.after : "skipped"', to: "v.after" },
-  { breaks: "the upload sends the head outcome as the proof", file: "src/cli.ts", from: "proof: v.verdict,", to: "proof: v.after," },
+  { breaks: "the upload sends the head outcome as the proof", file: "src/cli.ts", from: "proof: v.verdict as string,", to: "proof: v.after," },
   { breaks: "prove exits 0 when any test case is OK", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.some(isOk)" },
   { breaks: "prove leaves test cases without a test out of the exit code", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "automated.length > 0 && automated.every(isOk)" },
   { breaks: "assumed test cases count as agreed", file: "src/prove.ts", from: "const agreed = verdicts.filter((v) => !v.assumed);", to: "const agreed = verdicts;" },
@@ -53,6 +53,29 @@ const MUTATIONS = [
   { breaks: "assumed never reaches the verdict", file: "src/cli.ts", from: "guard: t.guard, assumed: t.assumed", to: "guard: t.guard" },
   { breaks: "the upload leaves out assumed test cases", file: "src/cli.ts", from: 'const reportable = automated.filter((v) => v.after && v.after !== "missing");', to: 'const reportable = automated.filter((v) => v.after && v.after !== "missing" && !v.assumed);' },
   { breaks: "prove exits 0 when only an assumed test case fails", file: "src/cli.ts", from: "verdicts.length > 0 && verdicts.every(isOk)", to: "verdicts.length > 0 && verdicts.filter((v) => !v.assumed).every(isOk)" },
+  { breaks: "a rerun that differs before the change does not make a case flaky", file: "src/prove.ts", from: "if (steady(runs.before) && steady(runs.after))", to: "if (steady(runs.after))" },
+  { breaks: "a rerun that differs with the change does not make a case flaky", file: "src/prove.ts", from: "if (steady(runs.before) && steady(runs.after))", to: "if (steady(runs.before))" },
+  { breaks: "a flaky case reads as proven", file: "src/prove.ts", from: 'return { ...v, verdict: "flaky", before', to: 'return { ...v, verdict: "proven", before' },
+  { breaks: "a flaky case keeps the first head outcome, so it can read passed", file: "src/prove.ts", from: "after: worst(runs.after), runs };", to: "after: v.after, runs };" },
+  { breaks: "a rerun that did not report counts as steady", file: "src/prove.ts", from: '?? ("missing" as const))];', to: '?? first!)];' },
+  { breaks: "no test case is rerun", file: "src/prove.ts", from: "const candidates = opts.rerun ? judge(", to: "const candidates = false ? judge(" },
+  { breaks: "the rerun count is zero", file: "src/prove.ts", from: "export const RERUNS = 2;", to: "export const RERUNS = 0;" },
+  { breaks: "every verdict is a rerun candidate, guards included", file: "src/prove.ts", from: '.filter((v) => v.verdict === "proven") : [];', to: '.filter((v) => v.verdict !== "not_automated") : [];', by: "test/airtight.test.ts" },
+  { breaks: "flaky is not counted as a problem", file: "src/prove.ts", from: 'const PROBLEMS = ["proves_nothing", "flaky", ', to: 'const PROBLEMS = ["proves_nothing", ' },
+  { breaks: "a flaky case is treated as OK", file: "src/prove.ts", from: 'v.verdict === "proven" || v.verdict === "guard"', to: 'v.verdict === "proven" || v.verdict === "guard" || v.verdict === "flaky"' },
+  { breaks: "the fallback proof for a flaky case with a passing head is fails", file: "src/cli.ts", from: 'fallback: v.after === "passed" ? "no_baseline" : "fails"', to: 'fallback: "fails"' },
+  { breaks: "the fallback proof for a flaky case with a failing head is no_baseline", file: "src/cli.ts", from: 'fallback: v.after === "passed" ? "no_baseline" : "fails"', to: 'fallback: "no_baseline"' },
+  { breaks: "the fallback proof for a flaky case is proven", file: "src/cli.ts", from: 'fallback: v.after === "passed" ? "no_baseline" : "fails"', to: 'fallback: "proven"' },
+  { breaks: "the upload is never resent when the server does not know flaky", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (false && /proof/i.test(body.error ?? "")' },
+  { breaks: "the upload is resent for any 400", file: "src/cli.ts", from: 'if (res.status === 400 && /proof/i.test(body.error ?? "")', to: 'if (res.status === 400', by: "test/airtight.test.ts" },
+  { breaks: "Playwright errors count as failures again", file: "src/prove.ts", from: 'errorIsNoRun: true, crashed: playwrightCrash', to: 'crashed: playwrightCrash' },
+  { breaks: "pytest errors count as failures again", file: "src/prove.ts", from: 'name: "pytest", errorIsNoRun: true,', to: 'name: "pytest",' },
+  { breaks: "a Playwright 1.58 crash counts as a failure", file: "src/prove.ts", from: 'if (type !== "FAILURE") return false;', to: "return false;" },
+  { breaks: "a Playwright 1.58 expect failure counts as a crash", file: "src/prove.ts", from: "return !MATCHER.test(", to: "return MATCHER.test(" },
+  { breaks: "a pytest exception inside a test counts as a failure", file: "src/prove.ts", from: 'type === "" && EXCEPTION.test(', to: "false && EXCEPTION.test(" },
+  { breaks: "a pytest AssertionError counts as a crash", file: "src/prove.ts", from: "/^(?!AssertionError\\b|Failed\\b)", to: "/^(?!Failed\\b)" },
+  { breaks: "a pytest pytest.fail counts as a crash", file: "src/prove.ts", from: "/^(?!AssertionError\\b|Failed\\b)", to: "/^(?!AssertionError\\b)" },
+  { breaks: "a changed Tesna workflow is not flagged", file: "src/prove.ts", from: "if (paths.length && texts.some(runsTesna))", to: "if (false)", by: "test/airtight.test.ts" },
 ];
 
 function counterexamples() {
@@ -89,6 +112,19 @@ for (const m of MUTATIONS) {
     continue;
   }
   writeFileSync(path, original.replace(m.from, m.to));
+  if (m.by) {
+    let failed = false;
+    try {
+      execFileSync("node", ["--test", m.by], { cwd: root, stdio: "ignore" });
+    } catch {
+      failed = true;
+    } finally {
+      writeFileSync(path, original);
+    }
+    if (!failed) missed++;
+    console.log(`${failed ? "CAUGHT" : "MISSED"} ${m.breaks}${failed ? `\n       by: ${m.by}` : ""}`);
+    continue;
+  }
   let after: Map<string, number> | undefined;
   try {
     after = counterexamples();

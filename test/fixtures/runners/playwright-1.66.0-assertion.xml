@@ -1,0 +1,32 @@
+<testsuites id="" name="" tests="2" failures="1" skipped="0" errors="0" time="0.517641">
+<testsuite name="assertion.spec.ts" timestamp="2026-12-15T11:35:39.050Z" hostname="" tests="2" failures="1" skipped="0" time="0.007" errors="0">
+<testcase name="tes-1.d assertion" classname="assertion.spec.ts" time="0.004">
+<system-out>
+<![CDATA[
+[[ATTACHMENT|../test-results/assertion-tes-1-d-assertion/error-context.md]]
+]]>
+</system-out>
+<failure message="expect(received).toBe(expected) // Object.is equality" type="expect.toBe">
+<![CDATA[  assertion.spec.ts:3:1 › tes-1.d assertion ────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      1 | import { test, expect } from "@playwright/test";
+      2 | import { one } from "./lib";
+    > 3 | test("tes-1.d assertion", async () => { expect(one()).toBe(2); });
+        |                                                       ^
+      4 | test("tes-1.e passes", async () => { expect(one()).toBe(1); });
+      5 |
+        at /work/pw/tests/assertion.spec.ts:3:55
+
+    Error Context: ../test-results/assertion-tes-1-d-assertion/error-context.md
+]]>
+</failure>
+</testcase>
+<testcase name="tes-1.e passes" classname="assertion.spec.ts" time="0.003">
+</testcase>
+</testsuite>
+</testsuites>

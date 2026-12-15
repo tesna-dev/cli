@@ -214,18 +214,22 @@ test("a runner is named by its own word in the command, the first one when there
 });
 
 test("an error means the test couldn't run only where every runner in the command says so", () => {
-  for (const command of ["npx vitest run {files}", "npx jest {files}", "npx mocha {files}", "node --test {files}", "bun test {files}", "npx e2e run {files}", "vitest run && e2e run"]) {
-    assert.equal(rulesFor(command).error, "errored", command);
-  }
   for (const command of [
+    "npx vitest run {files}",
+    "npx jest {files}",
+    "npx mocha {files}",
+    "node --test {files}",
+    "bun test {files}",
+    "npx e2e run {files}",
+    "vitest run && e2e run",
     "npx playwright test {files} --reporter=junit",
     "python -m pytest --junitxml={junit} {files}",
-    "npx cypress run",
-    "vendor/bin/phpunit --log-junit {junit} {files}",
-    "bun test:e2e {files}",
     "dotenv -e .env.jest -- npx playwright test",
     "vitest run && playwright test",
   ]) {
+    assert.equal(rulesFor(command).error, "errored", command);
+  }
+  for (const command of ["npx cypress run", "vendor/bin/phpunit --log-junit {junit} {files}", "bun test:e2e {files}", "npx cypress run && npx playwright test", "vitest run && npx cypress run"]) {
     assert.equal(rulesFor(command).error, "failed", command);
   }
 });
@@ -238,20 +242,21 @@ test("e2e: a step the model could not judge is not a test that failed", () => {
   assert.equal(parseJUnit(xml("ASSERTION_INCONCLUSIVE"), undefined, rulesFor("npx vitest run")).get("che-9.balance shows [web]"), "failed");
 });
 
-test("Playwright: a thrown error or a timed-out action fails first, an app that doesn't answer does not", () => {
+test("Playwright: a thrown error, a timed-out action or an app that doesn't answer is a test that didn't run before, never proof", () => {
   const xml = `<testsuite>
     <testcase name="che-1.redeem clicks the button"><error message="locator.click: Timeout 500ms exceeded." type="TimeoutError"/></testcase>
     <testcase name="che-1.total throws"><error message="o.missing is not a function" type="TypeError"/><system-out><![CDATA[connect ECONNREFUSED 127.0.0.1:9229]]></system-out></testcase>
     <testcase name="che-1.opens the page [chromium]"><error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/></testcase>
     <testcase name="che-1.opens the page [firefox]"><error message="page.goto: NS_ERROR_CONNECTION_REFUSED" type="Error"/></testcase>
     <testcase name="che-1.opens the page [webkit]"><error type="Error">page.goto: Could not connect to the server.</error></testcase>
+    <testcase name="che-1.matches"><failure message="expect(received).toBe(expected)" type="expect.toBe">x</failure></testcase>
   </testsuite>`;
   const before = parseJUnit(xml, undefined, rulesFor("npx playwright test {files} --reporter=junit"));
-  const after = parseJUnit(xml.replace(/<error[^>]*(?:\/>|>[^<]*<\/error>)/g, ""));
+  const after = new Map<string, Outcome>([...before.keys()].map((k) => [k, "passed"]));
   const c = (key: string) => ({ story: "CHE-1", title: key, test_key: key });
   assert.deepEqual(
-    judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens")], before, after).map((v) => [v.verdict, v.before]),
-    [["proven", "failed"], ["proven", "failed"], ["no_baseline", "errored"]],
+    judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens"), c("che-1.matches")], before, after).map((v) => [v.verdict, v.before]),
+    [["no_baseline", "errored"], ["no_baseline", "errored"], ["no_baseline", "errored"], ["proven", "failed"]],
   );
 });
 
