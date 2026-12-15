@@ -28,7 +28,7 @@ npx @tesna-dev/cli draft spec.json   # send a drafted breakdown; you get a revie
 npx @tesna-dev/cli agree         # you agreed the draft in chat: publish it
 npx @tesna-dev/cli agree TES-12 1 3   # you agreed test cases 1 and 3 of a story (or give their test keys)
 npx @tesna-dev/cli link tes-12.shows-the-balance e2e/gift.spec.ts   # mark the test case Automated
-npx @tesna-dev/cli check TES-12  # fast gate while you work: which test cases have a passing test
+npx @tesna-dev/cli check TES-12  # quick check while you work: which test cases have a passing test
 npx @tesna-dev/cli prove TES-12  # each linked test must fail before your change and pass after it
 ```
 
@@ -243,7 +243,7 @@ claude plugin marketplace add tesna-dev/cli
 claude plugin install tesna@tesna
 ```
 
-**`tesna init --hooks`.** For a repository that should always have the gate, whoever has the plugin or not,
+**`tesna init --hooks`.** For a repository that should always have the hook, whoever has the plugin or not,
 `tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the repository (it creates the
 file or merges into it, and does nothing the second time). Commit it so your team gets it. Without `--hooks`, `init`
 never touches that file.
@@ -265,14 +265,17 @@ npm.
 
 While the CLI is cached, the hook does not ask npm for a newer release. It moves to a new one after something else
 refreshes npm's package list: any other `npx @tesna-dev/cli ...` run (your agent makes one whenever it runs `check` or
-`prove`), or `npm cache clean --force`.
+`prove`), or `npm cache clean --force`. If that cached list has only versions below 0.5.0, the hook does nothing, with
+no message, until another `npx @tesna-dev/cli ...` run refreshes it.
 
 Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest version on every
 run and can wait over a minute and print an error when npm cannot be reached. Run `tesna init --hooks` again to replace
-Tesna's own earlier commands in `.claude/settings.json` with the current one; it changes nothing else. A Tesna hook you
-wrapped or edited yourself (for example `cd app && npx ...`) is left alone, and `init` and `tesna doctor` print the line
-to replace it with. The hook prints nothing when something goes wrong, on purpose. If it seems to do nothing, run
-`npx @tesna-dev/cli doctor`: it checks the Node version (20 or newer) and the hook's command.
+Tesna's own earlier commands in `.claude/settings.json` with the current one; it rewrites the file as formatted JSON,
+keeps its indentation, and changes no other setting. A Tesna hook you wrote yourself is left alone. When it runs the CLI
+through `npx` (for example `cd app && npx ...`), `init` and `tesna doctor` print the line to replace it with; any other
+form, such as `tesna check --hook` after `npm install -g`, counts as installed. The hook prints nothing when something
+goes wrong, on purpose. If it seems to do nothing, run `npx @tesna-dev/cli doctor`: it checks the Node version (20 or
+newer) and the hook's command.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to
@@ -298,7 +301,7 @@ Copilot CLI documents that it also reads `.claude/settings.json` files in the re
 `Stop` entry there is handled
 ([hooks configuration](https://docs.github.com/en/copilot/reference/hooks-configuration)), and Grok Build's
 documentation says the same, but it lists only `PreToolUse` and `UserPromptSubmit` as hooks that can block, so the
-gate does not hold there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
+hook cannot send it back there ([hooks](https://docs.grok.com/build/features/hooks.md)). The hook follows Claude Code's documented
 contract and has not been run inside each of these agents; the skill and `check` work in any agent with a shell.
 
 ## License

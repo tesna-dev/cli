@@ -525,7 +525,7 @@ async function hook(keys, opts) {
     if (open.length) {
       const list = [...new Set(stories)];
       const reason = [
-        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} agreed test cases have no passing test yet.`,
+        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} test cases have no passing test yet.`,
         ...open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`),
         ...notes,
         "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
@@ -785,7 +785,7 @@ async function checks() {
   const add = (level, text, fix) => out.push({ level, text, fix });
   const node = process.versions.node;
   if (Number(node.split(".")[0]) < 20)
-    add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer, and the Stop hook does nothing, with no message, on older Node`, "Install Node 20 or newer");
+    add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer`, "Install Node 20 or newer");
   let projects;
   let workspace;
   try {
@@ -879,7 +879,7 @@ async function checks() {
     add("warn", "The Claude Code Stop hook names one CLI version, and does nothing when npm's cached package list does not have it", `${CLI2} init --hooks replaces it`);
   if (form("custom").length)
     add("warn", "The Claude Code Stop hook is written by hand in an older form, which can wait on npm", `Replace its command with: ${STOP_HOOK}`);
-  if ((form("current").length || form("wrapped").length) && !form("old").length && !form("pinned").length && !form("custom").length)
+  if ((form("current").length || form("kept").length) && !form("old").length && !form("pinned").length && !form("custom").length)
     add("ok", "Claude Code Stop hook is installed");
   return out;
 }
@@ -1157,7 +1157,7 @@ Commands:
                        cases, or only the numbered ones (tesna agree CHE-12 1 3) or those with the test
                        keys you give (tesna agree CHE-12 che-12.shows-the-balance). A person has to ask
                        for it: agents run it only after the person said so in the conversation
-  check [KEY...]       Fast gate: run the tests changed on this branch (uncommitted ones too) once, here,
+  check [KEY...]       Quick check: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
                        silent unless tests are missing or failing, and never blocks when Tesna is down.
@@ -1325,8 +1325,10 @@ function hookForm(command) {
   if (PINNED_STOP_HOOK.test(command))
     return "pinned";
   if (command.includes(STOP_HOOK))
-    return "wrapped";
-  return /check --hook/.test(command) && /@tesna-dev\/cli|\btesna\b/.test(command) ? "custom" : undefined;
+    return "kept";
+  if (!/check --hook/.test(command) || !/@tesna-dev\/cli|\btesna\b/.test(command))
+    return;
+  return /\bnpx\b/.test(command) && command.includes("@tesna-dev/cli") ? "custom" : "kept";
 }
 function stopHooks(text) {
   try {
@@ -1356,7 +1358,7 @@ function withStopHook(existing) {
     throw unusable();
   const stop = hooks.Stop ??= [];
   let found = false;
-  let wrapped = false;
+  let kept = false;
   let added = false;
   let removed = 0;
   const replaced = [];
@@ -1369,8 +1371,8 @@ function withStopHook(existing) {
       const form = typeof h?.command === "string" ? hookForm(h.command) : undefined;
       if (form === "custom")
         custom.push(h.command);
-      if (form === "wrapped")
-        wrapped = true;
+      if (form === "kept")
+        kept = true;
       if (form !== "current" && form !== "old" && form !== "pinned")
         return true;
       if (found) {
@@ -1386,7 +1388,7 @@ function withStopHook(existing) {
     });
     return group.hooks.length > 0 || before === 0;
   });
-  if (!found && !wrapped && !custom.length) {
+  if (!found && !kept && !custom.length) {
     groups.push({ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] });
     added = true;
   }
@@ -1396,7 +1398,7 @@ function withStopHook(existing) {
   const text = changed ? `${JSON.stringify(settings2, null, indent)}${existing.trim() && !existing.endsWith(`
 `) ? "" : `
 `}` : null;
-  return { text, added, replaced, removed, custom, kept: found || wrapped };
+  return { text, added, replaced, removed, custom, kept: found || kept };
 }
 async function readText(path) {
   try {
@@ -1636,7 +1638,7 @@ function printInit(res) {
   if (res.hooks) {
     const h = res.hooks;
     const duplicates = `${h.removed} duplicate Tesna Stop hook${h.removed === 1 ? "" : "s"}`;
-    const message = h.created ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back once if an agreed test case has no passing test. The pull request check is the gate.` : h.replaced.length ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm can't be reached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}` : h.removed ? `${res.would ? "Would remove" : "Removed"} ${duplicates} from ${h.file}; one is left.` : h.kept ? `${h.file} already has the Tesna Stop hook.` : "";
+    const message = h.created ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test. The pull request check is the gate.` : h.replaced.length ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm refuses connections, or once the CLI is cached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}` : h.removed ? `${res.would ? "Would remove" : "Removed"} ${duplicates} from ${h.file}; one is left.` : h.kept ? `${h.file} already has the Tesna Stop hook.` : "";
     if (message)
       console.log(`
 ${message}`);
@@ -1645,7 +1647,7 @@ ${message}`);
 ${h.file} has a Tesna Stop hook that is written by hand and in an older form, so init left it alone:
 ${h.custom.map((c) => `  ${c}`).join(`
 `)}
-It can wait on npm. ${h.kept ? "The file also has Tesna's own hook, so delete this one." : `Replace its command with:
+It can wait on npm. ${h.kept ? "The file also has another Tesna Stop hook, so delete this one." : `Replace its command with:
   ${STOP_HOOK}`}`);
     }
   }

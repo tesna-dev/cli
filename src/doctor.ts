@@ -34,7 +34,7 @@ async function checks(): Promise<Check[]> {
   const add = (level: Check["level"], text: string, fix?: string) => out.push({ level, text, fix });
 
   const node = process.versions.node;
-  if (Number(node.split(".")[0]) < 20) add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer, and the Stop hook does nothing, with no message, on older Node`, "Install Node 20 or newer");
+  if (Number(node.split(".")[0]) < 20) add("fail", `Node ${node} is older than 20. Tesna needs Node 20 or newer`, "Install Node 20 or newer");
 
   let projects: { key: string; name: string }[] | undefined;
   let workspace: Workspace | undefined;
@@ -109,7 +109,7 @@ async function checks(): Promise<Check[]> {
   if (form("old").length) add("warn", "The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached", `${CLI} init --hooks replaces it`);
   if (form("pinned").length) add("warn", "The Claude Code Stop hook names one CLI version, and does nothing when npm's cached package list does not have it", `${CLI} init --hooks replaces it`);
   if (form("custom").length) add("warn", "The Claude Code Stop hook is written by hand in an older form, which can wait on npm", `Replace its command with: ${STOP_HOOK}`);
-  if ((form("current").length || form("wrapped").length) && !form("old").length && !form("pinned").length && !form("custom").length) add("ok", "Claude Code Stop hook is installed");
+  if ((form("current").length || form("kept").length) && !form("old").length && !form("pinned").length && !form("custom").length) add("ok", "Claude Code Stop hook is installed");
 
   return out;
 }
