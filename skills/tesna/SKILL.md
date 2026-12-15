@@ -1,48 +1,38 @@
 ---
 name: tesna
-description: Build work test-first with Tesna, where a person approves each story's test cases before any code and "done" means those tests pass. Use when the user describes a feature or hands you a ticket, mentions a Tesna story key such as TES-12, or asks you to build, fix or finish a story.
+description: Agree the test cases with the person before coding a Tesna story, then prove each one before the pull request. Use when the person names a story key such as TES-12, hands you a ticket, or describes a change to build in a repository that has tesna.yaml, and again before you say a story is done. Not for questions, refactors or fixes with no story.
 license: MIT
 ---
 
-# Tesna: done means the agreed tests pass
+# Tesna: agree the tests, then prove them
 
-Tesna keeps each user story with test cases a person approves before you write code. Your job is to make those
-tests exist and pass, not to say "done".
+Run commands as `npx @tesna-dev/cli <command>` (or `tesna <command>`). Exit code 3 means Tesna is unreachable.
 
-Run every command as `npx @tesna-dev/cli <command>` (or `tesna <command>` if it is installed). Every command
-takes `--json`. Exit codes: 0 ok, 1 failed, 2 wrong usage, 3 Tesna unreachable (keep working, try again later).
+1. Read the story: `story TES-12`. No story yet: write the breakdown as JSON, run `draft <file>` (`draft --help` shows the format) and give the person the review link.
+2. Send ONE message, then stop and wait. Do not write code or tests yet.
 
-## The loop
+   ```
+   Before I start TES-12, here are its test cases. I'll prove each one: its test fails before my change and passes after it, or passes both times if you marked the case as a guard.
+     1. <test case 1, worded and numbered as `story TES-12` prints it>
+     2. <test case 2>
+   Reply "agree", give the numbers you agree, or say what to change.
+   ```
 
-1. New feature or ticket with no story yet: write the breakdown as JSON and run `draft <file>` (`draft --help`
-   shows the format). Give the person the review link, then wait. Do not write code until they publish it.
-2. `todo` lists the published stories ready to build. Claim one: `start TES-12`.
-3. `story TES-12 --json` gives the acceptance criteria and every test case with its test key.
-4. Write one automated test per test case and put its test key in the test's name:
-   `test("tes-12.shows-the-balance shows the balance", ...)`.
-5. `link tes-12.shows-the-balance path/to/test-file` for each, which marks the test case Automated.
-6. Build the feature. While you work, run `check` (it finds the story from the branch name and commits, or pass
-   `check TES-12`). It runs the tests changed on this branch, uncommitted ones included, and lists only what is
-   failing or has no test yet. Keep going until it exits 0.
-7. Commit, then run `prove TES-12` before you open a pull request. Each test must fail without your change and
-   pass with it.
+   Keep the first line as written, guard clause included. List every test case of the story in that order and wording, never cases of your own. For a draft, list each story's title with its test cases, say that agreeing publishes the whole draft as shown at the review link, stories, descriptions and tasks included, and end with: Reply "agree", or say what to change.
+3. Record only what the person agreed in this conversation, never to unblock yourself. Whatever they did not agree stays assumed.
+   - Story: give the test keys of the cases you listed that they agreed, also when they answered with numbers or "agree": `agree TES-12 tes-12.shows-the-balance tes-12.rejects-an-expired-card`. Never `agree TES-12` alone or with numbers: those count the cases as they are when it runs, including any added since your message.
+   - Draft: `agree` publishes the whole draft. To change it, add `"spec": "<the title draft printed in quotes>"` to the JSON and run `draft` again: that replaces the draft, while without `spec` you make a second one and `agree` is refused. Show the new list and wait again. Run `agree` only after a plain "agree" to the list you showed last.
+   - They want a story's case reworded, removed or added, or it has none: the CLI cannot change a story's cases, and a `draft` would make a second story. Ask them to change it in Tesna, or propose it with the `propose_test_changes` tool if the Tesna MCP server is connected. Then run `story TES-12` again and send the new list.
+4. `start TES-12`. Write one test per case with its test key in the name: `test("tes-12.shows-the-balance shows the balance", ...)`. The keys are in `story TES-12`. Then `link tes-12.shows-the-balance path/to/test-file`. Run the new tests before you change the code: each case must fail, except a guard.
+5. While you work, run `check` until it exits 0. Commit, then run `prove TES-12`.
+6. Report each case with the word `prove` printed for it (proven, guard: still passes, proves nothing, fails, didn't run, didn't run before, not automated) and say which are `(assumed)`. Quote its count line and its "assumed" line, but run the `tesna agree` it suggests only if the person says so. Say "done" only when `prove` exits 0.
 
-## Rules
+## When something goes wrong
 
-- Never change, delete, skip or weaken a test to get green. If a test case is wrong, say so and propose the
-  change in Tesna (for example in a new draft) so the person decides.
-- A test that already passes before your change proves nothing, unless the person marked that test case as a
-  guard that protects existing behaviour. `prove` reports it as "proves nothing".
-- Do not say a story is done until `check` exits 0, and do not open the pull request until `prove` does.
-- If a command exits 3, Tesna is unreachable: carry on with the code and tests and say so in your summary.
+- A guard is a case that already works and must keep passing. Only a person marks one, in Tesna (on the draft's review page or on the story); you cannot. If a case's test passes before your change, `prove` says "proves nothing": do not rewrite it to fail. Ask whether the case is a guard (they mark it, then you run `prove` again) or the test is wrong.
+- `agree` is refused: tell the person exactly what it says. Do not retry or work around it. Carry on only if they tell you to, and say the cases are still assumed.
+- `prove` refuses because the tree is not committed: run `git status`, commit what belongs to your change, and ask the person about any other untracked file. Do not push.
+- Exit 3 before the person agreed: say Tesna is unreachable and wait, without listing or drafting cases of your own. Send the list and run `agree` only after `story` or `draft` works. Exit 3 later: keep working, and call nothing proven until `prove` has run.
+- Never change, delete, skip or weaken a test to get green. If a case is wrong, say so and let the person decide.
 
-## Claude Code Stop hook
-
-With the Tesna plugin (or `tesna init --hooks`), a Stop hook runs `check --hook` whenever you try to stop. If a
-test case has no passing test, it blocks the stop and names the cases; fix them and run `check` again. The hook
-never blocks twice in a row, in repos without `tesna.yaml`, or when Tesna is unreachable. While the CLI is cached it
-does not wait on npm: it runs the cached CLI, and does nothing when npm refuses connections and the CLI was never
-downloaded. If `tesna doctor` says the hook is an older form, `tesna init --hooks` replaces Tesna's own earlier
-commands, and doctor prints the line to use when the hook was wrapped by hand.
-
-Details for every command: `npx @tesna-dev/cli --help`.
+`npx @tesna-dev/cli --help` lists every command.
