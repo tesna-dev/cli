@@ -287,14 +287,17 @@ npm.
 
 While the CLI is cached, the hook does not ask npm for a newer release. It moves to a new one after something else
 refreshes npm's package list: any other `npx @tesna-dev/cli ...` run (your agent makes one whenever it runs `check` or
-`prove`), or `npm cache clean --force`.
+`prove`), or `npm cache clean --force`. If that cached list has only versions below 0.5.0, the hook does nothing, with
+no message, until another `npx @tesna-dev/cli ...` run refreshes it.
 
 Earlier versions wrote `npx -y "@tesna-dev/cli@>=0.5.0" check --hook`, which asks npm for the newest version on every
 run and can wait over a minute and print an error when npm cannot be reached. Run `tesna init --hooks` again to replace
-Tesna's own earlier commands in `.claude/settings.json` with the current one; it changes nothing else. A Tesna hook you
-wrapped or edited yourself (for example `cd app && npx ...`) is left alone, and `init` and `tesna doctor` print the line
-to replace it with. The hook prints nothing when something goes wrong, on purpose. If it seems to do nothing, run
-`npx @tesna-dev/cli doctor`: it checks the Node version (20 or newer) and the hook's command.
+Tesna's own earlier commands in `.claude/settings.json` with the current one; it rewrites the file as formatted JSON,
+keeps its indentation, and changes no other setting. A Tesna hook you wrote yourself is left alone. When it runs the CLI
+through `npx` (for example `cd app && npx ...`), `init` and `tesna doctor` print the line to replace it with; any other
+form, such as `tesna check --hook` after `npm install -g`, counts as installed. The hook prints nothing when something
+goes wrong, on purpose. If it seems to do nothing, run `npx @tesna-dev/cli doctor`: it checks the Node version (20 or
+newer) and the hook's command.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to

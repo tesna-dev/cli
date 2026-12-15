@@ -95,6 +95,8 @@ test("--version prints the installed version", async () => {
 
 test("the help text lists every option", async () => {
   const help = await capture(() => run(["--help"]));
+  assert.match(help, /check \[KEY\.\.\.\]\s+Quick check: run the tests changed on this branch/);
+  assert.doesNotMatch(help, /gate/i);
   for (const option of ["--json", "--verbose", "--project", "--base", "--env", "--framework", "--hook", "--hooks", "--help", "--version"]) assert.match(help, new RegExp(option));
 });
 

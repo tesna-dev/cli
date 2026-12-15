@@ -222,7 +222,7 @@ test("the Stop hook blocks with a reason that names each failing or missing test
       assert.equal(code, 0);
       const body = JSON.parse(stdout);
       assert.equal(body.decision, "block");
-      assert.match(body.reason, /before you call TES-12 done, 2 of 3 agreed test cases have no passing test yet/);
+      assert.match(body.reason, /before you call TES-12 done, 2 of 3 test cases have no passing test yet/);
       assert.match(body.reason, /If you only answered a question or are waiting for the user, say so and stop/);
       assert.match(body.reason, /tes-12\.rejects-an-expired-card\): failing/);
       assert.match(body.reason, /tes-12\.applies-the-discount\): no test yet/);
@@ -285,7 +285,7 @@ test("a key in a commit message that is not a story does not switch the check of
     await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "see TES-404 for background"], { cwd: dir });
       const blocked = JSON.parse((await hook(dir, { stop_hook_active: false })).stdout);
-      assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 agreed test cases/);
+      assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 test cases have/);
       assert.doesNotMatch(blocked.reason, /TES-404/);
       const listed = await check([]);
       assert.equal(listed.code, EXIT.failed);
@@ -339,7 +339,7 @@ test("from the root of a monorepo, the Stop hook checks the package that has tes
       },
       async (dir) => {
         const blocked = JSON.parse((await hook(dir, { stop_hook_active: false, cwd: dir })).stdout);
-        assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 agreed test cases/);
+        assert.match(blocked.reason, /before you call TES-12 done, 2 of 3 test cases have/);
         assert.match(blocked.reason, /tes-12\.rejects-an-expired-card\): failing/);
       },
     );
@@ -394,7 +394,7 @@ test("init adds the Stop hook only with --hooks, creating the file or merging in
       await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
 
       const out = await capture(() => run(["init", "--hooks"]));
-      assert.match(out, /Added a Stop hook to \.claude\/settings\.json/);
+      assert.match(out, /\nAdded a Stop hook to \.claude\/settings\.json: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test\. The pull request check is the gate\.\n/);
       const created = JSON.parse(await readFile(file, "utf8"));
       assert.deepEqual(created, { hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] }] } });
 
@@ -643,7 +643,7 @@ test("init --hooks replaces Tesna's own old command, says what that changed, and
   await inSettings(text, async (file) => {
     assert.match(await capture(() => run(["doctor"])), /! The Claude Code Stop hook is the old command, which can wait over a minute and print an npm error when npm can't be reached\n {4}npx @tesna-dev\/cli init --hooks replaces it\n/);
     const out = await capture(() => run(["init", "--hooks"]));
-    assert.match(out, /\nUpdated the Tesna Stop hook in \.claude\/settings\.json\. It no longer waits on npm when npm can't be reached\.\n/);
+    assert.match(out, /\nUpdated the Tesna Stop hook in \.claude\/settings\.json\. It no longer waits on npm when npm refuses connections, or once the CLI is cached\.\n/);
     assert.doesNotMatch(out, /Nothing else/);
     const updated = JSON.parse(await readFile(file, "utf8"));
     assert.deepEqual(updated.hooks.Stop[0].hooks, [{ type: "command", command: "echo hi", timeout: 5 }, tesnaHook(STOP_HOOK)]);
@@ -672,7 +672,7 @@ test("init --hooks says it removed a duplicate Tesna hook, and leaves no empty g
   });
 });
 
-test("a Tesna hook wrapped by hand is left alone, no second one is added, and init and doctor say what to replace it with", async () => {
+test("a Tesna hook written by hand to run through npx is left alone, no second one is added, and init and doctor say what to replace it with", async () => {
   for (const command of [`cd app && ${OLD_HOOK}`, "npx -y @tesna-dev/cli@latest check --hook"]) {
     const text = settingsWith({ Stop: [{ hooks: [tesnaHook(command)] }] });
     await inSettings(text, async (file) => {
@@ -685,6 +685,31 @@ test("a Tesna hook wrapped by hand is left alone, no second one is added, and in
       assert.doesNotMatch(doctor, /Stop hook is installed/);
     });
   }
+});
+
+test("a Tesna hook that runs the CLI without npx counts as installed: init adds no second hook and says nothing to replace, doctor warns of nothing", async () => {
+  for (const command of ["tesna check --hook", "./node_modules/.bin/tesna check --hook", "bunx @tesna-dev/cli check --hook", "pnpm exec tesna check --hook"]) {
+    const text = settingsWith({ Stop: [{ hooks: [tesnaHook(command)] }] });
+    await inSettings(text, async (file) => {
+      const out = await capture(() => run(["init", "--hooks"]));
+      assert.match(out, /\n\.claude\/settings\.json already has the Tesna Stop hook\.\n/, command);
+      assert.doesNotMatch(out, /Updated|Added a Stop hook|older form|Replace its command/, command);
+      assert.equal(await readFile(file, "utf8"), text, command);
+      const doctor = await capture(() => run(["doctor"]));
+      assert.match(doctor, /✓ Claude Code Stop hook is installed\n/, command);
+      assert.doesNotMatch(doctor, /older form|old command|Replace its command/, command);
+    });
+  }
+});
+
+test("an npx Tesna hook written by hand next to another Tesna hook: init says to delete it and adds nothing", async () => {
+  const custom = "npx -y @tesna-dev/cli@latest check --hook";
+  const text = settingsWith({ Stop: [{ hooks: [tesnaHook(custom), tesnaHook("tesna check --hook")] }] });
+  await inSettings(text, async (file) => {
+    const out = await capture(() => run(["init", "--hooks"]));
+    assert.ok(out.includes(`written by hand and in an older form, so init left it alone:\n  ${custom}\nIt can wait on npm. The file also has another Tesna Stop hook, so delete this one.\n`), out);
+    assert.equal(await readFile(file, "utf8"), text);
+  });
 });
 
 test("a Tesna hook under another event is not the Stop hook: init adds one and says so, doctor counts only Stop", async () => {
@@ -724,7 +749,7 @@ test("init --hooks says what to do when the settings file cannot be written", { 
   });
 });
 
-test("doctor fails on a Node older than 20, where the Stop hook would do nothing and say nothing", async () => {
+test("doctor fails on a Node older than 20, which package.json engines does not support", async () => {
   const { server } = await fakeTesna();
   const real = process.versions.node;
   try {
@@ -736,7 +761,7 @@ test("doctor fails on a Node older than 20, where the Stop hook would do nothing
       } finally {
         Object.defineProperty(process.versions, "node", { value: real, configurable: true });
       }
-      assert.match(out, /✗ Node 18\.20\.4 is older than 20\. Tesna needs Node 20 or newer, and the Stop hook does nothing, with no message, on older Node\n {4}Install Node 20 or newer\n/);
+      assert.match(out, /^✗ Node 18\.20\.4 is older than 20\. Tesna needs Node 20 or newer\n {4}Install Node 20 or newer\n/m);
       assert.doesNotMatch(await capture(() => run(["doctor"])), /Node \d/);
     });
   } finally {
