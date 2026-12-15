@@ -6,7 +6,7 @@
     {
       "name": "tesna",
       "source": "./",
-      "description": "A short skill that agrees test cases with you before the agent writes code and proves each one after, plus a Stop hook that sends Claude Code back once when the story's tests do not pass",
+      "description": "A short skill that agrees test cases with you before the agent writes code and proves each one after, plus a Stop hook that sends Claude Code back up to three times when the story's tests do not pass",
       "category": "testing",
       "tags": ["testing", "acceptance-tests", "spec-driven", "cli"]
     }

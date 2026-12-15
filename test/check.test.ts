@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -223,7 +223,8 @@ test("the Stop hook blocks with a reason that names each failing or missing test
       const body = JSON.parse(stdout);
       assert.equal(body.decision, "block");
       assert.match(body.reason, /before you call TES-12 done, 2 of 3 test cases have no passing test yet/);
-      assert.match(body.reason, /If you only answered a question or are waiting for the user, say so and stop/);
+      assert.match(body.reason, /If you only answered a question or are waiting for the user, or the person told you to stop or not to write tests, say so and stop: this check will not ask again right away\./);
+      assert.doesNotMatch(body.reason, /try \d of/);
       assert.match(body.reason, /tes-12\.rejects-an-expired-card\): failing/);
       assert.match(body.reason, /tes-12\.applies-the-discount\): no test yet/);
       assert.doesNotMatch(body.reason, /shows-the-balance/);
@@ -252,6 +253,162 @@ test("the Stop hook never blocks again when stop_hook_active is true, and does n
     await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
       assert.deepEqual(await hook(dir, { stop_hook_active: true }), { code: 0, stdout: "" });
       assert.equal(hits.length, 0);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+const SESSION_A = "11111111-aaaa-4aaa-8aaa-111111111111";
+const SESSION_B = "22222222-bbbb-4bbb-8bbb-222222222222";
+const stop = (session: string, extra: Record<string, unknown> = {}, active = true) => ({ hook_event_name: "Stop", session_id: session, stop_hook_active: active, ...extra });
+const reasonOf = (out: { stdout: string }) => (out.stdout ? (JSON.parse(out.stdout) as { reason: string }).reason : "");
+const holdsIn = async (dir: string) => readdir(join(dir, ".config", "tesna", "holds")).catch(() => [] as string[]);
+
+test("the Stop hook sends the agent back three times, says which try it is, then lets every later stop through", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      const reasons: string[] = [];
+      for (let i = 0; i < 12; i++) reasons.push(reasonOf(await hook(dir, stop(SESSION_A, {}, i === 0))));
+      const blocked = reasons.filter(Boolean);
+      assert.equal(blocked.length, 3);
+      assert.deepEqual(reasons.map(Boolean), [true, true, true, ...Array(9).fill(false)]);
+      assert.match(blocked[0], /2 of 3 test cases have no passing test yet\. This is try 1 of 3\./);
+      assert.match(blocked[0], /sends you back 2 more times at most/);
+      assert.match(blocked[1], /This is try 2 of 3\./);
+      assert.match(blocked[1], /sends you back one more time at most/);
+      assert.match(blocked[2], /^Tesna: stopping with TES-12 unproven after 3 tries\. 2 of 3 test cases have no passing test yet\./);
+      assert.match(blocked[2], /tes-12\.rejects-an-expired-card\): failing/);
+      assert.match(blocked[2], /Tesna will let your next stop through\. The pull request check still decides\./);
+      assert.match(blocked[2], /Tell the person which agreed test case still has no passing test, and why\./);
+      assert.doesNotMatch(blocked.join("\n"), /gate/i);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("two Claude Code sessions in one repository count their own tries", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      for (let i = 0; i < 3; i++) assert.ok(reasonOf(await hook(dir, stop(SESSION_A))));
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_B, {}, false))), /This is try 1 of 3\./);
+      assert.match(reasonOf(await hook(dir, stop(SESSION_B))), /This is try 2 of 3\./);
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+      assert.deepEqual((await holdsIn(dir)).sort(), [`${SESSION_A}.json`, `${SESSION_B}.json`]);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("fewer open test cases than ever before starts the count again; the same or more does not", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": "fail tes-12.shows-the-balance\nfail tes-12.rejects-an-expired-card\nfail tes-12.applies-the-discount\n" }, async (dir) => {
+      const file = join(dir, "gift.test.js");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A, {}, false))), /3 of 3 .* try 1 of 3/);
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /3 of 3 .* try 2 of 3/);
+      await writeFile(file, "pass tes-12.shows-the-balance\nfail tes-12.rejects-an-expired-card\nfail tes-12.applies-the-discount\n");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /2 of 3 .* try 1 of 3/);
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /try 2 of 3/);
+      await writeFile(file, "fail tes-12.shows-the-balance\nfail tes-12.rejects-an-expired-card\nfail tes-12.applies-the-discount\n");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /after 3 tries\. 3 of 3/);
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+      await writeFile(file, "pass tes-12.shows-the-balance\npass tes-12.rejects-an-expired-card\nfail tes-12.applies-the-discount\n");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /1 of 3 .* try 1 of 3/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("a pass forgets the count, so a later failure in the same session is held again", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      const file = join(dir, "gift.test.js");
+      for (let i = 0; i < 3; i++) assert.ok(reasonOf(await hook(dir, stop(SESSION_A))));
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+      await writeFile(file, "pass tes-12.shows-the-balance\npass tes-12.rejects-an-expired-card\npass tes-12.applies-the-discount\n");
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+      assert.deepEqual(await holdsIn(dir), []);
+      await writeFile(file, PASS_FAIL);
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A))), /try 1 of 3/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("the count lives outside the repository and old counts are swept away", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      const holds = join(dir, ".config", "tesna", "holds");
+      await mkdir(holds, { recursive: true });
+      const stale = join(holds, "old-session.json");
+      await writeFile(stale, "{}");
+      const old = new Date(Date.now() - 8 * 24 * 3600 * 1000);
+      await utimes(stale, old, old);
+      assert.ok(reasonOf(await hook(dir, stop(SESSION_A, {}, false))));
+      assert.deepEqual(await holdsIn(dir), [`${SESSION_A}.json`]);
+      assert.equal(execFileSync("git", ["status", "--porcelain", "--", "."], { cwd: dir, encoding: "utf8" }).includes("holds"), false);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("the Stop hook does not hold when the person last told the agent to stop or not to write tests", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      const line = (type: string, content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type, message: { role: type, content }, ...extra });
+      const transcript = join(dir, "..", `${SESSION_A}.jsonl`);
+      const write = (...lines: string[]) => writeFile(transcript, `${lines.join("\n")}\n`);
+      await write(line("user", "Build TES-12. Do not write any tests."), line("assistant", [{ type: "text", text: "On it" }]), line("user", [{ type: "tool_result", content: "ok" }]));
+      assert.deepEqual(await hook(dir, stop(SESSION_A, { transcript_path: transcript }, false)), { code: 0, stdout: "" });
+      await write(line("user", "Build TES-12. Do not write any tests."), line("user", "Stop hook feedback: Tesna: before you call TES-12 done"), line("user", "<local-command-caveat>x", { isMeta: true }));
+      assert.deepEqual(await hook(dir, stop(SESSION_A, { transcript_path: transcript }, false)), { code: 0, stdout: "" });
+      await write(line("user", "Build TES-12. Do not write any tests."), line("user", [{ type: "text", text: "Actually, write them, and keep going." }]));
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A, { transcript_path: transcript }, false))), /try 1 of 3/);
+      await write("not json", line("user", "Stop here please"));
+      assert.deepEqual(await hook(dir, stop(SESSION_B, { transcript_path: transcript }, false)), { code: 0, stdout: "" });
+      assert.deepEqual(await holdsIn(dir), [`${SESSION_A}.json`]);
+      assert.match(reasonOf(await hook(dir, stop(SESSION_B, { transcript_path: join(dir, "missing.jsonl") }, false))), /try 1 of 3/);
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("with no session id, or counts that cannot be saved, the Stop hook holds once as before and never twice in a row", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      assert.match(reasonOf(await hook(dir, { stop_hook_active: false })), /will not ask again right away/);
+      assert.equal(reasonOf(await hook(dir, { stop_hook_active: true })), "");
+      assert.equal(reasonOf(await hook(dir, { stop_hook_active: true, session_id: "../../etc" })), "");
+      assert.match(reasonOf(await hook(dir, { stop_hook_active: false, session_id: "../../etc" })), /will not ask again right away/);
+      await writeFile(join(dir, ".config"), "a file, so nothing can be saved under it");
+      assert.match(reasonOf(await hook(dir, stop(SESSION_A, {}, false))), /will not ask again right away/);
+      assert.equal(reasonOf(await hook(dir, stop(SESSION_A))), "");
+    });
+  } finally {
+    server.close();
+  }
+});
+
+test("the Stop hook stays silent and keeps no count when Tesna cannot be reached", async () => {
+  const { server } = await fakeTesna();
+  try {
+    await inRepo({ ...BASE_FILES, "gift.test.js": PASS_FAIL }, async (dir) => {
+      for (let i = 0; i < 5; i++) assert.deepEqual(await hook(dir, stop(SESSION_A, {}, i === 0), "http://127.0.0.1:9"), { code: 0, stdout: "" });
+      assert.deepEqual(await holdsIn(dir), []);
     });
   } finally {
     server.close();
@@ -394,7 +551,7 @@ test("init adds the Stop hook only with --hooks, creating the file or merging in
       await assert.rejects(readFile(file, "utf8"), { code: "ENOENT" });
 
       const out = await capture(() => run(["init", "--hooks"]));
-      assert.match(out, /\nAdded a Stop hook to \.claude\/settings\.json: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test\. The pull request check is the gate\.\n/);
+      assert.match(out, /\nAdded a Stop hook to \.claude\/settings\.json: before Claude Code stops, it is sent back up to three times if a test case of a story on this branch has no passing test\. The pull request check is the gate\.\n/);
       const created = JSON.parse(await readFile(file, "utf8"));
       assert.deepEqual(created, { hooks: { Stop: [{ hooks: [{ type: "command", command: STOP_HOOK, timeout: 300 }] }] } });
 

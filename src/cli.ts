@@ -34,7 +34,7 @@ Commands:
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
                        to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
+                       .claude/settings.json that sends the agent back up to three times while agreed tests don't pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request. With
                        --dry-run, list what it would write and write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
@@ -55,7 +55,8 @@ Commands:
   check [KEY...]       Quick check: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
-                       silent unless tests are missing or failing, and never blocks when Tesna is down.
+                       silent unless tests are missing or failing, sends the agent back up to three
+                       times per session, and never blocks when Tesna is down.
   prove [KEY...]       Run the linked tests before and after this branch's change. Each must fail
                        before and pass after. Without keys, proves the stories named in the branch
                        and its commits. With a CI key (tsn_), uploads the results for this commit.
@@ -516,7 +517,7 @@ function printInit(res: Awaited<ReturnType<typeof init>>) {
     const h = res.hooks;
     const duplicates = `${h.removed} duplicate Tesna Stop hook${h.removed === 1 ? "" : "s"}`;
     const message = h.created
-      ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test. The pull request check is the gate.`
+      ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back up to three times if a test case of a story on this branch has no passing test. The pull request check is the gate.`
       : h.replaced.length
         ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm refuses connections, or once the CLI is cached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}`
         : h.removed

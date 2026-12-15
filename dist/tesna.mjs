@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // src/cli.ts
-import { appendFile, chmod, mkdir as mkdir3, mkdtemp as mkdtemp3, readFile as readFile2, rm as rm3, writeFile as writeFile3 } from "node:fs/promises";
-import { devNull, homedir, hostname, tmpdir as tmpdir3 } from "node:os";
-import { basename, dirname as dirname4, join as join6, relative as relative2, resolve, sep } from "node:path";
+import { appendFile, chmod, mkdir as mkdir4, mkdtemp as mkdtemp3, readFile as readFile3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
+import { devNull, homedir as homedir2, hostname, tmpdir as tmpdir3 } from "node:os";
+import { basename, dirname as dirname4, join as join7, relative as relative2, resolve, sep } from "node:path";
 import { existsSync as existsSync4, rmSync } from "node:fs";
 import { execFileSync, spawn as spawn2 } from "node:child_process";
 import { createInterface } from "node:readline/promises";
@@ -51,14 +51,104 @@ var package_default = {
 // src/check.ts
 import { mkdtemp as mkdtemp2, rm as rm2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname2, join as join3 } from "node:path";
+
+// src/hold.ts
+import { mkdir, open, readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var TRIES = 3;
+var KEEP_MS = 7 * 24 * 3600 * 1000;
+var TAIL = 1 << 20;
+var SESSION = /^[\w.-]{1,128}$/;
+var STOP_ORDER = /\b(?:no|without|skip)\s+(?:any\s+)?tests?\b|\b(?:do\s*n[o']?t|never)\s+(?:write|add|create)\s+(?:any\s+)?tests?\b|\bstop\s+(?:here|now|working)\b|\bjust\s+stop\b|\bthat'?s\s+enough\b/i;
+var dir = () => join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "tesna", "holds");
+var fileOf = (session) => join(dir(), `${session}.json`);
+var sessionOf = (value) => typeof value === "string" && SESSION.test(value) ? value : undefined;
+async function load(session) {
+  try {
+    const parsed = JSON.parse(await readFile(fileOf(session), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+async function save(session, holds) {
+  await mkdir(dir(), { recursive: true });
+  await writeFile(fileOf(session), JSON.stringify(holds));
+  for (const name of await readdir(dir()).catch(() => [])) {
+    const path = join(dir(), name);
+    const info = await stat(path).catch(() => {
+      return;
+    });
+    if (info && Date.now() - info.mtimeMs > KEEP_MS)
+      await unlink(path).catch(() => {});
+  }
+}
+async function take(session, stories, unmet) {
+  const holds = await load(session);
+  const mine = holds[stories];
+  if (!mine || !(mine.tries >= 1) || unmet < mine.best)
+    holds[stories] = { best: unmet, tries: 1 };
+  else if (mine.tries >= TRIES)
+    return null;
+  else
+    mine.tries += 1;
+  await save(session, holds);
+  return holds[stories].tries;
+}
+async function clear(session, stories) {
+  const holds = await load(session);
+  if (!(stories in holds))
+    return;
+  delete holds[stories];
+  if (Object.keys(holds).length)
+    await save(session, holds);
+  else
+    await unlink(fileOf(session)).catch(() => {});
+}
+async function personSaidStop(transcript) {
+  if (typeof transcript !== "string")
+    return false;
+  try {
+    const handle = await open(transcript, "r");
+    let text;
+    try {
+      const { size } = await handle.stat();
+      const length = Math.min(size, TAIL);
+      const buffer = Buffer.alloc(length);
+      await handle.read(buffer, 0, length, size - length);
+      text = buffer.toString("utf8");
+    } finally {
+      await handle.close();
+    }
+    for (const line of text.split(`
+`).reverse()) {
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (entry.type !== "user" || entry.isMeta)
+        continue;
+      const content = entry.message?.content;
+      const said = typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => b?.type === "text" && typeof b.text === "string" ? b.text : "").join(`
+`) : "";
+      if (!said.trim() || /^\s*(?:Stop hook feedback|<system-reminder)/.test(said))
+        continue;
+      return STOP_ORDER.test(said);
+    }
+  } catch {}
+  return false;
+}
 
 // src/prove.ts
 import { execFile, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir as mkdir2, mkdtemp, readFile as readFile2, rm, symlink, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join as join2 } from "node:path";
 import { promisify } from "node:util";
 var exec = promisify(execFile);
 function parseYaml(text) {
@@ -225,46 +315,46 @@ function prHeadSha(env = process.env, read = (p) => readFileSync(p, "utf8")) {
   }
 }
 async function checkout(commit, root, sub, overlay, install) {
-  const dir = await mkdtemp(join(tmpdir(), "tesna-prove-"));
-  await git(["worktree", "add", "--detach", "--force", dir, commit], root);
+  const dir2 = await mkdtemp(join2(tmpdir(), "tesna-prove-"));
+  await git(["worktree", "add", "--detach", "--force", dir2, commit], root);
   try {
     for (const file of overlay) {
-      const target = join(dir, file.path);
-      await mkdir(dirname(target), { recursive: true });
+      const target = join2(dir2, file.path);
+      await mkdir2(dirname(target), { recursive: true });
       const { stdout } = await exec("git", ["show", `${file.from}:${file.path}`], { cwd: root, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
-      await writeFile(target, stdout);
+      await writeFile2(target, stdout);
     }
     if (install) {
-      const code = await shell(install, join(dir, sub), true);
+      const code = await shell(install, join2(dir2, sub), true);
       if (code !== 0)
         throw new Error(`\`${install}\` failed with exit code ${code} in a clean checkout of ${commit.slice(0, 7)}.`);
     } else {
       for (const d of new Set(["", sub])) {
-        const from = join(root, d, "node_modules");
-        const to = join(dir, d, "node_modules");
+        const from = join2(root, d, "node_modules");
+        const to = join2(dir2, d, "node_modules");
         if (existsSync(from) && !existsSync(to))
           await symlink(from, to, "dir");
       }
     }
   } catch (e) {
-    await git(["worktree", "remove", "--force", dir], root).catch(() => rm(dir, { recursive: true, force: true }));
+    await git(["worktree", "remove", "--force", dir2], root).catch(() => rm(dir2, { recursive: true, force: true }));
     throw e;
   }
-  return dir;
+  return dir2;
 }
-function e2eReport(dir) {
-  for (let d = dir;; d = dirname(d)) {
-    if (["ts", "mts", "js", "mjs"].some((ext) => existsSync(join(d, `e2e.config.${ext}`))))
-      return join(d, ".e2e", "junit.xml");
+function e2eReport(dir2) {
+  for (let d = dir2;; d = dirname(d)) {
+    if (["ts", "mts", "js", "mjs"].some((ext) => existsSync(join2(d, `e2e.config.${ext}`))))
+      return join2(d, ".e2e", "junit.xml");
     if (dirname(d) === d)
       return;
   }
 }
-async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
-  const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
+async function runTests(dir2, template, files, quiet, failures, junit = join2(dir2, ".tesna-junit.xml")) {
+  const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir2) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
-  await shell(testCommand(template, files, junit), dir, quiet, {
+  await shell(testCommand(template, files, junit), dir2, quiet, {
     TESNA_JUNIT: junit,
     JEST_JUNIT_OUTPUT_FILE: junit,
     PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
@@ -272,7 +362,7 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
   });
   for (const path of e2e ? [junit, e2e] : [junit]) {
     try {
-      return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template));
+      return parseJUnit(await readFile2(path, "utf8"), failures, rulesFor(template));
     } catch {}
   }
   return new Map;
@@ -304,10 +394,10 @@ async function proveCommit(opts) {
     dirs.push(afterDir);
     opts.onPhase?.("Without your change: running the tests (1 of 2)");
     const baseFailures = new Map;
-    const before = await runTests(join(beforeDir, opts.sub), opts.template, files, true, baseFailures);
+    const before = await runTests(join2(beforeDir, opts.sub), opts.template, files, true, baseFailures);
     opts.onPhase?.("With your change: running the tests (2 of 2)");
     const failures = new Map;
-    const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
+    const after = await runTests(join2(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
     return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, refs: `${branch}
 ${log}` };
   } finally {
@@ -476,11 +566,11 @@ ${untracked}`.split(`
   const files = [...new Set([...changed, ...keyed])].filter((f) => f.startsWith(prefix) && tests.test(f.slice(prefix.length))).map((f) => f.slice(prefix.length));
   let results = new Map;
   if (files.length && cases.length) {
-    const dir = await mkdtemp2(join2(tmpdir2(), "tesna-check-"));
+    const dir2 = await mkdtemp2(join3(tmpdir2(), "tesna-check-"));
     try {
-      results = await runTests(join2(root, sub), config.test, files, true, undefined, join2(dir, "junit.xml"));
+      results = await runTests(join3(root, sub), config.test, files, true, undefined, join3(dir2, "junit.xml"));
     } finally {
-      await rm2(dir, { recursive: true, force: true });
+      await rm2(dir2, { recursive: true, force: true });
     }
   }
   const rows = cases.map((c) => {
@@ -496,7 +586,30 @@ async function packageDirs() {
   const root = await git(["rev-parse", "--show-toplevel"]);
   const found = await git(["ls-files", "--cached", "--others", "--exclude-standard", "--", "tesna.yaml", "**/tesna.yaml"], root);
   return found.split(`
-`).filter(Boolean).map((f) => join2(root, dirname2(f)));
+`).filter(Boolean).map((f) => join3(root, dirname2(f)));
+}
+function holdReason(list, open2, total, notes, n, of) {
+  const names = list.join(", ");
+  const lines = open2.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`);
+  if (of > 1 && n >= of)
+    return [
+      `Tesna: stopping with ${names} unproven after ${of} ${of === 1 ? "try" : "tries"}. ${open2.length} of ${total} test cases have no passing test yet.`,
+      ...lines,
+      ...notes,
+      "This was the last try: Tesna will let your next stop through. The pull request check still decides.",
+      "Tell the person which agreed test case still has no passing test, and why. Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead."
+    ].join(`
+`);
+  const left = of - n;
+  return [
+    `Tesna: before you call ${names} done, ${open2.length} of ${total} test cases have no passing test yet.${of > 1 ? ` This is try ${n} of ${of}.` : ""}`,
+    ...lines,
+    ...notes,
+    `If you only answered a question or are waiting for the user, or the person told you to stop or not to write tests, say so and stop: ${left ? `this check sends you back ${left === 1 ? "one more time" : `${left} more times`} at most` : "this check will not ask again right away"}.`,
+    "Otherwise write or fix the code and the tests (put each test key in its test's name). Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead.",
+    `Then run \`${CLI} check ${list.join(" ")}\` until it passes. Before you open a pull request, commit and run \`${CLI} prove ${list.join(" ")}\`.`
+  ].join(`
+`);
 }
 async function hook(keys, opts) {
   try {
@@ -504,15 +617,18 @@ async function hook(keys, opts) {
     try {
       input = JSON.parse(opts.input);
     } catch {}
-    if (!input || typeof input !== "object" || input.stop_hook_active !== false)
+    if (!input || typeof input !== "object" || typeof input.stop_hook_active !== "boolean")
+      return EXIT.ok;
+    const session = sessionOf(input.session_id);
+    if (input.stop_hook_active && !session)
       return EXIT.ok;
     if (typeof input.cwd === "string")
       process.chdir(input.cwd);
     const stories = [];
     const rows = [];
     const notes = new Set;
-    for (const dir of await packageDirs()) {
-      process.chdir(dir);
+    for (const dir2 of await packageDirs()) {
+      process.chdir(dir2);
       const part = await evaluate(keys, { ...opts, hook: true }).catch(() => null);
       if (!part)
         continue;
@@ -521,20 +637,27 @@ async function hook(keys, opts) {
       if (part.note)
         notes.add(part.note);
     }
-    const open = rows.filter((r) => r.status !== "passing");
-    if (open.length) {
-      const list = [...new Set(stories)];
-      const reason = [
-        `Tesna: before you call ${list.join(", ")} done, ${open.length} of ${rows.length} test cases have no passing test yet.`,
-        ...open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`),
-        ...notes,
-        "If you only answered a question or are waiting for the user, say so and stop: this check will not ask again right away.",
-        "Otherwise write or fix the code and the tests (put each test key in its test's name). Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead.",
-        `Then run \`${CLI} check ${list.join(" ")}\` until it passes.`
-      ].join(`
-`);
-      console.log(JSON.stringify({ decision: "block", reason }));
+    const open2 = rows.filter((r) => r.status !== "passing");
+    const list = [...new Set(stories)];
+    const state = [...list].sort().join(",");
+    if (!open2.length) {
+      if (session && list.length)
+        await clear(session, state).catch(() => {});
+      return EXIT.ok;
     }
+    if (await personSaidStop(input.transcript_path))
+      return EXIT.ok;
+    let n;
+    if (session)
+      n = await take(session, state, open2.length).catch(() => {
+        return;
+      });
+    if (n === null)
+      return EXIT.ok;
+    if (n === undefined && input.stop_hook_active)
+      return EXIT.ok;
+    const of = n === undefined ? 1 : TRIES;
+    console.log(JSON.stringify({ decision: "block", reason: holdReason(list, open2, rows.length, notes, n ?? 1, of) }));
   } catch {}
   return EXIT.ok;
 }
@@ -544,17 +667,17 @@ async function check(keys, opts) {
   const { stories, rows, note } = await evaluate(keys, opts).catch((e) => {
     throw e instanceof CliError ? e : new CliError(e instanceof Error ? e.message.trim() : String(e), EXIT.usage);
   });
-  const open = rows.filter((r) => r.status !== "passing");
-  const ok = !open.length;
+  const open2 = rows.filter((r) => r.status !== "passing");
+  const ok = !open2.length;
   if (opts.json) {
-    console.log(JSON.stringify({ stories, ok, passing: rows.length - open.length, total: rows.length, note, cases: rows }, null, 2));
+    console.log(JSON.stringify({ stories, ok, passing: rows.length - open2.length, total: rows.length, note, cases: rows }, null, 2));
     return ok ? EXIT.ok : EXIT.failed;
   }
   if (!stories.length) {
     console.log(`No story to check. Pass keys (${CLI} check TES-12), or name the story in the branch or a commit.`);
     return EXIT.ok;
   }
-  for (const r of open)
+  for (const r of open2)
     console.log(`${r.status === "failing" ? "✗" : "·"} ${r.story}  ${r.title}
     ${r.test_key ?? "no test key"}: ${LABEL2[r.status]}`);
   if (note)
@@ -566,13 +689,13 @@ async function check(keys, opts) {
     console.log(`All ${rows.length} test cases of ${list} have a passing test. Before you open a pull request: ${CLI} prove ${list}`);
   else
     console.log(`
-${rows.length - open.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list}`);
+${rows.length - open2.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list}`);
   return ok ? EXIT.ok : EXIT.failed;
 }
 
 // src/ci.ts
 import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var WORKFLOW = ".github/workflows/tesna.yml";
 var read = (path) => {
   try {
@@ -581,21 +704,21 @@ var read = (path) => {
     return "";
   }
 };
-function dependencies(dir) {
+function dependencies(dir2) {
   try {
-    const pkg = JSON.parse(read(join3(dir, "package.json")));
+    const pkg = JSON.parse(read(join4(dir2, "package.json")));
     return { ...pkg.dependencies, ...pkg.devDependencies };
   } catch {
     return {};
   }
 }
-function manager(root, dir) {
-  const has = (file) => existsSync2(join3(root, dir, file));
+function manager(root, dir2) {
+  const has = (file) => existsSync2(join4(root, dir2, file));
   if (has("bun.lock") || has("bun.lockb"))
     return { lock: true, setup: ["      - uses: oven-sh/setup-bun@v2"], install: "bun install --frozen-lockfile" };
   if (has("pnpm-lock.yaml")) {
-    const pinned = /"packageManager"\s*:/.test(read(join3(root, dir, "package.json")));
-    const options = pinned ? dir ? [`          package_json_file: ${yaml(`${dir}/package.json`)}`] : [] : ["          version: latest"];
+    const pinned = /"packageManager"\s*:/.test(read(join4(root, dir2, "package.json")));
+    const options = pinned ? dir2 ? [`          package_json_file: ${yaml(`${dir2}/package.json`)}`] : [] : ["          version: latest"];
     return { lock: true, setup: ["      - uses: pnpm/action-setup@v4", ...options.length ? ["        with:", ...options] : []], install: "pnpm install --frozen-lockfile" };
   }
   if (has("yarn.lock"))
@@ -658,9 +781,9 @@ ${line}`;
   });
 }
 function tesnaWorkflow(root, sub = "") {
-  const dir = join3(root, ".github", "workflows");
+  const dir2 = join4(root, ".github", "workflows");
   try {
-    const file = readdirSync(dir).find((name) => /\.ya?ml$/.test(name) && provedFolders(read(join3(dir, name))).includes(folder(sub)));
+    const file = readdirSync(dir2).find((name) => /\.ya?ml$/.test(name) && provedFolders(read(join4(dir2, name))).includes(folder(sub)));
     return file ? `.github/workflows/${file}` : undefined;
   } catch {
     return;
@@ -668,16 +791,16 @@ function tesnaWorkflow(root, sub = "") {
 }
 function workflowPath(root, sub) {
   const names = [WORKFLOW, ...sub ? [`.github/workflows/tesna-${sub.replace(/[^\w.-]+/g, "-")}.yml`] : []];
-  return names.find((name) => !existsSync2(join3(root, name)));
+  return names.find((name) => !existsSync2(join4(root, name)));
 }
 function workflow(root, sub, test) {
   const dirs = [...new Set(["", sub])];
   const locked = dirs.filter((d) => manager(root, d)?.lock);
-  const workspaces = /"workspaces"\s*:/.test(read(join3(root, "package.json"))) || existsSync2(join3(root, "pnpm-workspace.yaml"));
+  const workspaces = /"workspaces"\s*:/.test(read(join4(root, "package.json"))) || existsSync2(join4(root, "pnpm-workspace.yaml"));
   const bare = dirs.filter((d) => manager(root, d));
   const unlocked = workspaces || !bare.includes(sub) ? bare.slice(0, 1) : [sub];
   const installs = (locked.length ? locked : unlocked).map((d) => ({ dir: d, pm: manager(root, d) }));
-  const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join3(root, sub)) });
+  const { node, steps } = ciSetup(test, { ...dependencies(root), ...dependencies(join4(root, sub)) });
   const inDir = (d, indent = "        ") => d ? [`${indent}working-directory: ${yaml(d)}`] : [];
   const setup = [...new Set(installs.map((i) => i.pm.setup.join(`
 `)).filter(Boolean))].flatMap((block) => block.split(`
@@ -707,8 +830,8 @@ function workflow(root, sub, test) {
 }
 
 // src/demo.ts
-import { mkdir as mkdir2, writeFile as writeFile2 } from "node:fs/promises";
-import { join as join4 } from "node:path";
+import { mkdir as mkdir3, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join5 } from "node:path";
 var DEMO_STORY = "DEMO-1";
 var DEMO_VERDICTS = "proven,guard,proves_nothing";
 var BEFORE = `export function price(cents, code) {
@@ -740,18 +863,18 @@ var CASES = [
   { story: DEMO_STORY, story_title: "Discount codes", title: "A price with no code stays the same", test_key: "demo-1.no-code", guard: true },
   { story: DEMO_STORY, story_title: "Discount codes", title: "A price is never negative", test_key: "demo-1.never-negative" }
 ];
-async function createDemo(dir) {
-  await mkdir2(dir, { recursive: true });
+async function createDemo(dir2) {
+  await mkdir3(dir2, { recursive: true });
   const commit = async (message) => {
-    await git(["add", "-A"], dir);
-    await git(["-c", "user.name=Tesna", "-c", "user.email=demo@tesna.dev", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", message], dir);
+    await git(["add", "-A"], dir2);
+    await git(["-c", "user.name=Tesna", "-c", "user.email=demo@tesna.dev", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", message], dir2);
   };
-  await git(["init", "-q"], dir);
-  await writeFile2(join4(dir, "price.mjs"), BEFORE);
+  await git(["init", "-q"], dir2);
+  await writeFile3(join5(dir2, "price.mjs"), BEFORE);
   await commit("Add price");
-  const base = await git(["rev-parse", "HEAD"], dir);
-  await writeFile2(join4(dir, "price.mjs"), AFTER);
-  await writeFile2(join4(dir, "price.test.mjs"), TESTS);
+  const base = await git(["rev-parse", "HEAD"], dir2);
+  await writeFile3(join5(dir2, "price.mjs"), AFTER);
+  await writeFile3(join5(dir2, "price.test.mjs"), TESTS);
   await commit("SAVE10 takes 10% off");
   return { base, test: detectRunner({ scripts: { test: "node --test" } }).test, cases: CASES };
 }
@@ -759,7 +882,7 @@ async function createDemo(dir) {
 // src/doctor.ts
 import { execFile as execFile2 } from "node:child_process";
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
-import { dirname as dirname3, join as join5, relative } from "node:path";
+import { dirname as dirname3, join as join6, relative } from "node:path";
 import { promisify as promisify2 } from "node:util";
 var exec2 = promisify2(execFile2);
 var CLI2 = "npx @tesna-dev/cli";
@@ -794,16 +917,16 @@ async function checks() {
   } catch (e) {
     add("fail", e instanceof CliError && e.code === EXIT.unreachable ? e.message : "Not signed in to Tesna", `${CLI2} login`);
   }
-  const { config, dir, sub } = await findConfig();
+  const { config, dir: dir2, sub } = await findConfig();
   const root = gitRoot();
   const code = (text) => text.split(`
 `).filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join(`
 `);
-  const installed = (name) => [dir, ...root ? [root] : []].some((d) => {
-    if (existsSync3(join5(d, "node_modules", name)))
+  const installed = (name) => [dir2, ...root ? [root] : []].some((d) => {
+    if (existsSync3(join6(d, "node_modules", name)))
       return true;
     try {
-      const pkg = JSON.parse(readFileSync3(join5(d, "package.json"), "utf8"));
+      const pkg = JSON.parse(readFileSync3(join6(d, "package.json"), "utf8"));
       return name in { ...pkg.dependencies, ...pkg.devDependencies };
     } catch {
       return false;
@@ -826,9 +949,9 @@ async function checks() {
     if (runner === "Jest" && !installed("jest-junit"))
       add("fail", "Jest needs jest-junit to write its report", "npm install -D jest-junit");
     if (runner === "e2e") {
-      const report = e2eReport(dir);
+      const report = e2eReport(dir2);
       const e2eDir = report ? dirname3(dirname3(report)) : undefined;
-      const configText = e2eDir ? (await Promise.all(["ts", "mts", "js", "mjs"].map((ext) => readText(join5(e2eDir, `e2e.config.${ext}`))))).find((t) => t !== null) : undefined;
+      const configText = e2eDir ? (await Promise.all(["ts", "mts", "js", "mjs"].map((ext) => readText(join6(e2eDir, `e2e.config.${ext}`))))).find((t) => t !== null) : undefined;
       if (!configText)
         add("warn", "No e2e.config found from here", "Run npx e2e init, or run tesna from the folder that has it");
       else if (!/\bcommand\s*:/.test(code(configText)))
@@ -838,7 +961,7 @@ async function checks() {
         add("warn", "git doesn't ignore .e2e/, so check leaves files that stop prove", "Add .e2e/ to .gitignore");
     }
     if (runner === "Playwright") {
-      const configText = (await Promise.all(["ts", "mts", "js", "mjs", "cjs"].map((ext) => readText(join5(dir, `playwright.config.${ext}`))))).find((t) => t !== null);
+      const configText = (await Promise.all(["ts", "mts", "js", "mjs", "cjs"].map((ext) => readText(join6(dir2, `playwright.config.${ext}`))))).find((t) => t !== null);
       if (configText && !/\bwebServer\s*:/.test(code(configText)))
         add("warn", "Playwright doesn't start your app (no webServer in playwright.config)", "prove runs the tests in two checkouts. Add webServer so each one starts its own app");
     }
@@ -855,7 +978,7 @@ async function checks() {
       add("warn", "No base branch found (origin/main, origin/master, main, master)", "Pass --base <ref> to check and prove");
     const workflow2 = tesnaWorkflow(root, sub);
     if (!workflow2)
-      add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI2} init --ci${dir === process.cwd() ? "" : `, from ${relative(process.cwd(), dir) || "."}`}`);
+      add("warn", "No GitHub Actions workflow runs tesna prove yet", `${CLI2} init --ci${dir2 === process.cwd() ? "" : `, from ${relative(process.cwd(), dir2) || "."}`}`);
     else {
       add("ok", `CI: ${workflow2} runs tesna prove`);
       const secret = await secretIsSet(root);
@@ -865,12 +988,12 @@ async function checks() {
         add("ok", "CI: the TESNA_TOKEN secret is set");
     }
   }
-  const agents = await readText(join5(dir, "AGENTS.md")) ?? "";
+  const agents = await readText(join6(dir2, "AGENTS.md")) ?? "";
   if (/^## Tesna\s*$/m.test(agents))
     add("ok", "AGENTS.md tells your agent about Tesna");
   else
     add("warn", "AGENTS.md has no Tesna section, so your agent doesn't know to use it", `${CLI2} init`);
-  const settings = root && existsSync3(join5(root, ".claude", "settings.json")) ? await readText(join5(root, ".claude", "settings.json")) ?? "" : "";
+  const settings = root && existsSync3(join6(root, ".claude", "settings.json")) ? await readText(join6(root, ".claude", "settings.json")) ?? "" : "";
   const forms = stopHooks(settings);
   const form = (f) => forms.filter((h) => h.form === f);
   if (form("old").length)
@@ -1125,7 +1248,7 @@ function tamperFlags(diff, keys) {
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
 var DEFAULT_URL = "https://app.tesna.dev";
 var DEMO = "npx @tesna-dev/cli demo";
-var configPath = () => join6(process.env.XDG_CONFIG_HOME || join6(homedir(), ".config"), "tesna", "config.json");
+var configPath = () => join7(process.env.XDG_CONFIG_HOME || join7(homedir2(), ".config"), "tesna", "config.json");
 var HELP = `tesna: agree on the tests first, then prove each one fails before the change and passes after it
 
 See a proof without an account: ${DEMO}
@@ -1139,7 +1262,7 @@ Commands:
                        Sign in, pick the project (or create the first one: --name is its name, default the
                        folder name), write tesna.yaml (project and test command) and add a Tesna section
                        to AGENTS.md. With --hooks, also add a Claude Code Stop hook to
-                       .claude/settings.json that stops "done" once while agreed tests don't pass. With --ci,
+                       .claude/settings.json that sends the agent back up to three times while agreed tests don't pass. With --ci,
                        also add a GitHub Actions workflow that runs prove on every pull request. With
                        --dry-run, list what it would write and write nothing
   doctor               Check the setup here: sign-in, tesna.yaml, the test command, git, CI and the
@@ -1160,7 +1283,8 @@ Commands:
   check [KEY...]       Quick check: run the tests changed on this branch (uncommitted ones too) once, here,
                        and say which test cases have a passing test. Exit 0 only when all do. With
                        --hook, it is a Claude Code Stop hook: it reads the hook's JSON on stdin, stays
-                       silent unless tests are missing or failing, and never blocks when Tesna is down.
+                       silent unless tests are missing or failing, sends the agent back up to three
+                       times per session, and never blocks when Tesna is down.
   prove [KEY...]       Run the linked tests before and after this branch's change. Each must fail
                        before and pass after. Without keys, proves the stories named in the branch
                        and its commits. With a CI key (tsn_), uploads the results for this commit.
@@ -1216,14 +1340,14 @@ class CliError extends Error {
 }
 async function readConfig() {
   try {
-    return JSON.parse(await readFile2(configPath(), "utf8"));
+    return JSON.parse(await readFile3(configPath(), "utf8"));
   } catch {
     return {};
   }
 }
 async function saveConfig(config) {
-  await mkdir3(dirname4(configPath()), { recursive: true });
-  await writeFile3(configPath(), `${JSON.stringify(config, null, 2)}
+  await mkdir4(dirname4(configPath()), { recursive: true });
+  await writeFile4(configPath(), `${JSON.stringify(config, null, 2)}
 `, { mode: 384 });
   await chmod(configPath(), 384);
 }
@@ -1402,7 +1526,7 @@ function withStopHook(existing) {
 }
 async function readText(path) {
   try {
-    return await readFile2(path, "utf8");
+    return await readFile3(path, "utf8");
   } catch {
     return null;
   }
@@ -1498,7 +1622,7 @@ async function init(project, json, opts) {
   const root = gitRoot();
   if (opts.ci && !root)
     throw new CliError("--ci needs a git repository: the workflow goes in .github/workflows at its root.", EXIT.usage);
-  const hookPath = join6(root ?? process.cwd(), ".claude", "settings.json");
+  const hookPath = join7(root ?? process.cwd(), ".claude", "settings.json");
   const hookBefore = await readText(hookPath) ?? "";
   const hookChange = opts.hooks ? withStopHook(hookBefore) : undefined;
   const { projects, workspace } = await listProjects();
@@ -1552,15 +1676,15 @@ test: ${runner.test}
   if (opts.ci && root) {
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
     if (path)
-      writes.push({ path: join6(root, path), text: workflow(root, sub, test ?? "") });
+      writes.push({ path: join7(root, path), text: workflow(root, sub, test ?? "") });
     ci = { file: existingWorkflow ?? path ?? WORKFLOW, added: Boolean(path), inTheWay: !existingWorkflow && !path };
   }
   if (!opts.dryRun) {
     const written = [];
     for (const w of writes) {
       try {
-        await mkdir3(dirname4(resolve(w.path)), { recursive: true });
-        await writeFile3(w.path, w.text);
+        await mkdir4(dirname4(resolve(w.path)), { recursive: true });
+        await writeFile4(w.path, w.text);
       } catch (e) {
         const reason = e instanceof Error ? e.message.split(", ")[0] : String(e);
         const fix = w.path === hookPath ? `Make it writable and run \`tesna init --hooks\` again, or set the Stop hook's command to: ${STOP_HOOK}` : "Make it writable and run `tesna init` again.";
@@ -1614,15 +1738,15 @@ This workspace has no projects yet. Create one at ${(await settings()).url}, the
 var shown = (path) => relative2(process.cwd(), resolve(path)).split(sep).join("/");
 async function ignoreLine(folder2) {
   const report = e2eReport(process.cwd());
-  const dir = report ? dirname4(dirname4(report)) : process.cwd();
+  const dir2 = report ? dirname4(dirname4(report)) : process.cwd();
   try {
-    await git(["check-ignore", "-q", join6(folder2, "junit.xml")], dir);
+    await git(["check-ignore", "-q", join7(folder2, "junit.xml")], dir2);
     return;
   } catch (e) {
     if (e.code !== 1)
       return;
   }
-  const path = join6(dir, ".gitignore");
+  const path = join7(dir2, ".gitignore");
   const text = await readText(path) ?? "";
   return { path, text: `${text}${text && !text.endsWith(`
 `) ? `
@@ -1638,7 +1762,7 @@ function printInit(res) {
   if (res.hooks) {
     const h = res.hooks;
     const duplicates = `${h.removed} duplicate Tesna Stop hook${h.removed === 1 ? "" : "s"}`;
-    const message = h.created ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back once if a test case of a story on this branch has no passing test. The pull request check is the gate.` : h.replaced.length ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm refuses connections, or once the CLI is cached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}` : h.removed ? `${res.would ? "Would remove" : "Removed"} ${duplicates} from ${h.file}; one is left.` : h.kept ? `${h.file} already has the Tesna Stop hook.` : "";
+    const message = h.created ? `${res.would ? "Would add" : "Added"} a Stop hook to ${h.file}: before Claude Code stops, it is sent back up to three times if a test case of a story on this branch has no passing test. The pull request check is the gate.` : h.replaced.length ? `${res.would ? "Would update" : "Updated"} the Tesna Stop hook in ${h.file}.${h.replaced.includes("old") ? " It no longer waits on npm when npm refuses connections, or once the CLI is cached." : ""}${h.replaced.includes("pinned") ? " It no longer names one CLI version, which could leave it doing nothing." : ""}${h.removed ? ` ${res.would ? "Would remove" : "Removed"} ${duplicates}.` : ""}` : h.removed ? `${res.would ? "Would remove" : "Removed"} ${duplicates} from ${h.file}; one is left.` : h.kept ? `${h.file} already has the Tesna Stop hook.` : "";
     if (message)
       console.log(`
 ${message}`);
@@ -1708,11 +1832,11 @@ function gitRoot() {
 }
 async function findConfig() {
   const root = gitRoot();
-  for (let dir = process.cwd();; dir = dirname4(dir)) {
-    const text = await readText(join6(dir, "tesna.yaml"));
+  for (let dir2 = process.cwd();; dir2 = dirname4(dir2)) {
+    const text = await readText(join7(dir2, "tesna.yaml"));
     if (text !== null)
-      return { config: parseYaml(text), dir, sub: root ? relative2(root, dir).split(sep).join("/") : "" };
-    if (dir === root || dirname4(dir) === dir)
+      return { config: parseYaml(text), dir: dir2, sub: root ? relative2(root, dir2).split(sep).join("/") : "" };
+    if (dir2 === root || dirname4(dir2) === dir2)
       return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
@@ -1949,8 +2073,8 @@ async function demo(json, keep) {
   const live = progress(process.stderr);
   const cwd = process.cwd();
   const env = { ...process.env };
-  const root = await mkdtemp3(join6(tmpdir3(), "tesna-demo-"));
-  const dir = join6(root, "repo");
+  const root = await mkdtemp3(join7(tmpdir3(), "tesna-demo-"));
+  const dir2 = join7(root, "repo");
   const interrupted = () => {
     rmSync(root, { recursive: true, force: true });
     process.exit(130);
@@ -1962,8 +2086,8 @@ async function demo(json, keep) {
       if (name.startsWith("GIT_"))
         delete process.env[name];
     Object.assign(process.env, { TMPDIR: root, TMP: root, TEMP: root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: devNull });
-    const repo = await createDemo(dir);
-    process.chdir(dir);
+    const repo = await createDemo(dir2);
+    process.chdir(dir2);
     const plan = { project: "DEMO", sub: "", config: { test: repo.test }, local: true, cases: async () => ({ stories: [DEMO_STORY], cases: repo.cases }) };
     const { verdicts } = await proveRun(plan, { base: repo.base }, json, live);
     const good = verdicts.map((v) => v.verdict).join() === DEMO_VERDICTS;
@@ -1976,7 +2100,7 @@ That was a sample change, a SAVE10 discount code, proved on your machine.
     }
     if (keep) {
       (json ? console.error : console.log)(`
-Kept the demo repository: ${dir}`);
+Kept the demo repository: ${dir2}`);
       kept = true;
     }
     if (good)

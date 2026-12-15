@@ -1,7 +1,7 @@
 {
   "name": "tesna",
   "version": "0.8.1",
-  "description": "Agree the test cases before the agent codes, then prove each one. Includes a Stop hook that sends Claude Code back once when the story's tests do not pass",
+  "description": "Agree the test cases before the agent codes, then prove each one. Includes a Stop hook that sends Claude Code back up to three times when the story's tests do not pass",
   "author": {
     "name": "Tesna",
     "url": "https://tesna.dev"

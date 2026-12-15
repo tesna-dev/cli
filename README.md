@@ -252,7 +252,7 @@ claude plugin marketplace add tesna-dev/cli
 claude plugin install tesna@tesna
 ```
 
-**`tesna init --hooks`.** For a repository where every contributor's Claude Code should be sent back once, whether
+**`tesna init --hooks`.** For a repository where every contributor's Claude Code should be sent back up to three times, whether
 they have the plugin or not, `tesna init --hooks` also adds the same `Stop` hook to `.claude/settings.json` in the
 repository (it creates the file or merges into it, and does nothing the second time). Commit it so your team gets it.
 Without `--hooks`, `init` never touches that file.
@@ -301,13 +301,26 @@ newer) and the hook's command.
 
 How the hook behaves. When Claude Code is about to stop, the hook receives its JSON on stdin and runs `check`. If a
 test case has no passing test, it prints `{"decision": "block", "reason": "..."}`, which sends Claude Code back to
-work once; the reason names each failing or missing test case by key and says to run `check` again. It blocks one
-stop, not every stop: after that, Claude Code can stop even if a test is still missing, for example when you told
-it not to write tests. It lets Claude Code stop when:
+work. It does this up to three times per Claude Code session and set of stories, then lets the stop through. The
+reason names each failing or missing test case by key, says which try it is ("This is try 2 of 3."), and says to run
+`check` again. The third reason says plainly that Tesna will let the next stop through, that the pull request check
+still decides, and asks the agent to tell you which agreed test case still has no passing test and why. The pull request check
+is the gate; the hook only asks the agent to look again.
 
-- `stop_hook_active` is `true` in its input, which means Claude Code is already continuing because of a stop hook,
-  so it never blocks twice in a row
-- its input is not a Stop event it knows (no `stop_hook_active: false`), so an agent with another hook format is
+The count is kept per `session_id` in one small file under `~/.config/tesna/holds/` (or `$XDG_CONFIG_HOME/tesna/holds/`),
+outside your repository, so it is never committed, and two sessions in the same repository count separately. Files not
+touched for 7 days are deleted. A stop with fewer open test cases than any earlier stop in that session starts the
+count again at 1, because the agent made progress; a stop with the same number or more uses up a try. A stop where
+every test case passes forgets the count. Claude Code itself also overrides a Stop hook that blocks eight times in a
+row without a tool call in between ([hooks](https://code.claude.com/docs/en/hooks)); three is below that.
+
+It lets Claude Code stop, without counting a try, when:
+
+- the person's latest typed message tells the agent to stop or not to write tests ("no tests", "do not write any tests",
+  "stop here", "just stop", "that's enough"); the hook reads that message from the session transcript
+- `stop_hook_active` is `true` and the input has no usable `session_id` (or the count cannot be saved), so it never blocks
+  twice in a row (an older CLI version sends the agent back once, this way)
+- its input is not a Stop event it knows (no boolean `stop_hook_active`), so an agent with another hook format is
   never held
 - there is no `tesna.yaml` (looked up to the git root; from the root of a monorepo it uses the packages that have
   one), no story in the branch or commits, or nothing has changed since the base branch; these exit without calling
