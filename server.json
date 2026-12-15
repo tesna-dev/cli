@@ -2,13 +2,13 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "dev.tesna/tesna",
   "title": "Tesna",
-  "description": "Draft, agree and prove a story's test cases before a coding agent writes code.",
+  "description": "Draft a story's test cases and record a person's agreement before a coding agent codes.",
   "websiteUrl": "https://tesna.dev",
   "repository": {
     "url": "https://github.com/tesna-dev/cli",
     "source": "github"
   },
-  "version": "1.0.0",
+  "version": "0.8.1",
   "remotes": [
     {
       "type": "streamable-http",

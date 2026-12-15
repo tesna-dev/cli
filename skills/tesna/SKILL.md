@@ -8,27 +8,29 @@ license: MIT
 
 Run commands as `npx @tesna-dev/cli <command>` (or `tesna <command>`). Exit code 3 means Tesna is unreachable.
 
-1. Read the story: `story TES-12`. No story yet: write the breakdown as JSON and run `draft <file>` (`draft --help` shows the format).
+1. Read the story: `story TES-12`. No story yet: write the breakdown as JSON, run `draft <file>` (`draft --help` shows the format) and give the person the review link.
 2. Send ONE message, then stop and wait. Do not write code or tests yet.
 
    ```
-   Before I start TES-12, here's what I'll prove. Each test must fail today and pass after my change:
-     1. <one-line test case>
-     2. <one-line test case>
-     3. (guard) <behaviour that already works and must keep working>
-   Reply "agree", or edit any line.
+   Before I start TES-12, here are its test cases. I'll prove each one: its test fails today and passes after my change.
+     1. <test case 1, worded and numbered as `story TES-12` prints it>
+     2. <test case 2>
+   Reply "agree", give the numbers you agree, or say what to change.
    ```
 
-   Three to six lines. Mark a case `(guard)` only when it should pass both before and after.
-3. When the person answers in the chat, record it: `agree TES-12 1 2 3` with the numbers they agreed (for a draft with no story yet, `agree` alone). Run `agree` only after the person said so in this conversation, never to unblock yourself. If they edited or dropped a line, agree only the lines left as written: the CLI cannot change a case on the story, so offer a new `draft` with the edit. Whatever they did not agree stays assumed.
-4. `start TES-12`. Write one test per case with its test key in the name: `test("tes-12.shows-the-balance shows the balance", ...)`. The keys are in `story TES-12`. Then `link tes-12.shows-the-balance path/to/test-file`. Run the new tests before you change the code: each case except a guard must fail.
+   List every test case of the story, or of the draft, in that order and wording. Never list cases of your own: `agree` records the story's cases by their number, whatever your message said.
+3. Record only what the person agreed in this conversation, never to unblock yourself. Whatever they did not agree stays assumed.
+   - Story: `agree TES-12 1 3` with the numbers they agreed, or `agree TES-12` when they agreed all of them.
+   - Draft: `agree` publishes the whole draft as agreed. If they dropped or changed a line, send a new `draft` with that change, show the new list and wait again. Run `agree` only after a plain yes to exactly the list you showed last.
+   - They want a story's case reworded, removed or added, or it has none: the CLI cannot change a story's cases, and a `draft` would make a second story. Ask them to change it in Tesna, or propose it with the `propose_test_changes` tool if the Tesna MCP server is connected. Then run `story TES-12` again and send the new list.
+4. `start TES-12`. Write one test per case with its test key in the name: `test("tes-12.shows-the-balance shows the balance", ...)`. The keys are in `story TES-12`. Then `link tes-12.shows-the-balance path/to/test-file`. Run the new tests before you change the code: each case must fail, except a guard.
 5. While you work, run `check` until it exits 0. Commit, then run `prove TES-12`.
-6. Report from what `prove` printed, naming each case: proven (failed before, passes after), guards still passing, proves nothing (passed without your change, or did not run), and still assumed (nobody agreed it). Say "done" only when `prove` exits 0.
+6. Report each case with the word `prove` printed for it (proven, guard: still passes, proves nothing, fails, didn't run, didn't run before, not automated) and say which are `(assumed)`. Quote its count line and its "assumed" line, but run the `tesna agree` it suggests only if the person says so. Say "done" only when `prove` exits 0.
 
 ## When something goes wrong
 
+- A guard is a case that already works and must keep passing. Only a person marks one, in Tesna (on the draft's review page or on the story); you cannot. If a case's test passes before your change, `prove` says "proves nothing": do not rewrite it to fail. Ask whether the case is a guard (they mark it, then you run `prove` again) or the test is wrong.
 - `agree` is refused: tell the person exactly what it says. Do not retry or work around it. Carry on only if they tell you to, and say the cases are still assumed.
-- A test passes before your change: it proves nothing. Do not rewrite it to fail. Say so and ask whether the case is a guard or the test is wrong.
 - `prove` refuses because the tree is not committed: run `git status`, commit what belongs to your change, and ask the person about any other untracked file. Do not push.
 - Exit 3: say Tesna is unreachable, still send the message and write the tests, and call nothing proven until `prove` has run.
 - Never change, delete, skip or weaken a test to get green. If a case is wrong, say so and let the person decide.

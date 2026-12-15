@@ -1,5 +1,5 @@
 name: Tesna prove
-description: Prove on a pull request that each agreed test case fails without the change and passes with it.
+description: Prove on a pull request that each test case of the story fails without the change and passes with it.
 author: Tesna
 branding:
   icon: check-circle

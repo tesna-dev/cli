@@ -226,11 +226,13 @@ says "done". There are four ways in, from lightest to most automatic. None of th
 check (`tesna prove`) is.
 
 **The skill.** `skills/tesna/SKILL.md` is a short loop. When you name a story or describe a change, the agent reads
-the story (or drafts one) and sends you one message: three to six one-line test cases it will prove, a guard marked
-as one. It then waits for you to reply "agree" or edit a line. Only after that does it record your answer with
-`tesna agree`, write the tests with the test key in each name, run `tesna check` while it works, commit and run
-`tesna prove`. It ends by saying which test cases are proven, which prove nothing and which are still assumed. If
-`tesna agree` is refused, it tells you what Tesna said. Agreeing from the chat has to be on for the project
+the story (or drafts one) and sends you one message: the story's test cases, numbered and worded as `tesna story`
+prints them. It then waits for you to agree all of them, name the numbers you agree, or ask for a change. Only after
+that does it record your answer with `tesna agree`; a change to a draft means a new draft and a new message first, and
+a change to a story's test cases is made in Tesna (or proposed with the MCP tool `propose_test_changes`). Then it
+writes the tests with the test key in each name, runs `tesna check` while it works, commits and runs `tesna prove`.
+It ends with the verdict `prove` printed for each test case and which are still assumed. A guard is marked by a person
+in Tesna, never by the agent. If `tesna agree` is refused, it tells you what Tesna said. Agreeing from the chat has to be on for the project
 (`tesna init` says whether it is). It follows the open [Agent Skills](https://agentskills.io/specification) format,
 so the skills CLI installs it in agents that support skills:
 
