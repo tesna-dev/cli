@@ -221,6 +221,7 @@ export async function askTrust(project: string, repository: string): Promise<Ask
 export type Keyless =
   | { mode: "keyless"; repository: string; project: string; binding?: string; unused?: boolean }
   | { mode: "key"; why: string; repository?: string }
+  | { mode: "left"; repository?: string }
   | { mode: "waiting"; repository: string; project: string; approvalUrl: string; timedOut: boolean }
   | { mode: "blocked"; repository?: string; message: string };
 
@@ -232,6 +233,7 @@ export type Context = {
   admin: boolean | undefined;
   interactive: boolean;
   workflow?: string;
+  carriesBinding?: boolean;
   say: (text: string) => void;
   open: (url: string) => void;
   wait?: Partial<Wait>;
@@ -244,11 +246,11 @@ export async function keylessSetup(c: Context): Promise<Keyless> {
   const left = c.workflow ? "The workflow was not changed." : "No workflow was written.";
   const again = `${INIT_CI}${c.remote ? "" : ` --repository ${repository}`}`;
   const blocked = (message: string): Keyless => ({ mode: "blocked", repository, message });
-  const unavailable = (why: string): Keyless => (c.workflow ? blocked(`${why}, so init can't renew the binding code. ${left}`) : { mode: "key", repository, why });
-  if (!repository) {
-    return blocked(`Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github.com address the CLI can read (a host alias such as git@work:acme/shop.git isn't). Run \`${INIT_CI} --repository owner/name\` with the name GitHub shows. ${left}`);
-  }
+  const unavailable = (why: string): Keyless => (c.workflow ? { mode: "left", repository } : { mode: "key", repository, why });
   if (c.admin === false) return unavailable(NOT_ADMIN);
+  if (!repository) {
+    return blocked(`Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github.com address the CLI can read (a host alias such as git@work:acme/shop.git isn't). Run \`${INIT_CI} --repository owner/name\` with the name GitHub shows. On GitHub Enterprise Server keyless CI isn't offered (Tesna trusts tokens issued by github.com): use the key-based workflow in the README. ${left}`);
+  }
 
   const saved = await readPending(c.url, repository, project);
   if (saved?.binding_code) return { mode: "keyless", repository, project: saved.project, binding: saved.binding_code };
@@ -267,10 +269,9 @@ export async function keylessSetup(c: Context): Promise<Keyless> {
   }
   if (asked.kind === "trusted") {
     if (asked.bound) return { mode: "keyless", repository, project };
-    if (c.workflow) return { mode: "keyless", repository, project, unused: true };
-    return blocked(
-      `Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again. Left alone, it stops counting a day after the code was issued, and \`${INIT_CI}\` then asks again.`,
-    );
+    if (c.workflow && c.carriesBinding) return { mode: "keyless", repository, project, unused: true };
+    const revoke = `Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again.`;
+    return blocked(c.workflow ? revoke : `${revoke} Left alone, it stops counting a day after the code was issued, and \`${INIT_CI}\` then asks again.`);
   }
   const pending: Pending = { url: c.url, repository, project, request_code: asked.requestCode, approval_url: asked.approvalUrl };
   await savePending(pending);

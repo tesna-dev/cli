@@ -207,6 +207,13 @@ refusal (a rate limit, the limit on trusted repositories and pending requests, a
 moment, a request declined or expired, a repository another project already trusts, or a name it can't read) is
 "not finished": it exits 1, writes no workflow, and says what to do next.
 
+On a keyless workflow that already exists, someone who can't ask Tesna for trust (not a workspace owner or admin, a
+sign-in that can only read, or a Tesna without keyless CI) gets exit 0 and one line saying `init` left the file as it is
+and that an owner or admin renews the binding code with `tesna init --ci` when a run is refused.
+
+On a GitHub Enterprise Server remote keyless CI is not offered (Tesna trusts tokens issued by github.com), so use the
+key-based workflow there: `init --ci` stops at that remote, and `--repository` would not make Enterprise Server's tokens trusted.
+
 The binding code in the workflow works for one day after Tesna issues it. If the first pull request comes later, the run
 is refused as not trusted. Run `tesna init --ci` again in the repository: on a keyless workflow it asks Tesna
 again, you approve the new link, and it rewrites only the `binding:` value in that file (or adds it under the

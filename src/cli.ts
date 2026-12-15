@@ -7,7 +7,7 @@ import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import pkg from "../package.json" with { type: "json" };
 import { check } from "./check.ts";
-import { ciMode, tesnaWorkflow, WORKFLOW, withBinding, workflow, workflowPath } from "./ci.ts";
+import { carriesBinding, ciMode, tesnaWorkflow, WORKFLOW, withBinding, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
@@ -480,7 +480,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
     if ((path || renewable) && !opts.dryRun) {
       if (renewable && withBinding(existingText, "placeholder") === undefined) {
-        keyless = { mode: "blocked", message: `${existingWorkflow} keeps its binding code where init can't rewrite it, so it asked Tesna for nothing and changed nothing. Delete the file and run \`${INIT_CI}\` to write a new one.` };
+        keyless = { mode: "blocked", message: `${existingWorkflow} holds its binding code, or the step that takes it, where init can't safely rewrite it, so it asked Tesna for nothing and changed nothing. Delete the file and run \`${INIT_CI}\` to write a new one.` };
       } else {
         keyless = await keylessSetup({
           url: (await settings()).url,
@@ -490,6 +490,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
           interactive: !json && Boolean(process.stdin.isTTY) && !process.env.CI,
           remote: !opts.repository,
           workflow: renewable ? existingWorkflow : undefined,
+          carriesBinding: renewable ? carriesBinding(existingText) : undefined,
           say: (text) => process.stderr.write(text),
           open: openBrowser,
         });
@@ -675,6 +676,8 @@ function printCi(ci: CiResult, res: { would?: string[]; keyLink?: string; url: s
     );
   } else if (ci.mode === "blocked") {
     console.log(`\nNot finished: ${ci.message}`);
+  } else if (ci.mode === "left") {
+    console.log(`\n${ci.file} already runs tesna prove, so init left it as it is. When a run is refused, a workspace owner or admin renews the binding code with \`${INIT_CI}\`.`);
   } else if (ci.kept === "key") {
     console.log(`\n${ci.file} already runs tesna prove with a CI key, so init left it alone. To switch to keyless CI, delete ${ci.file} and run \`${INIT_CI}\` again.`);
   } else if (ci.updated) {
@@ -1009,7 +1012,11 @@ async function preflight() {
   const res = await request("/api/v1/projects", {}, { keyless: true });
   if (res.ok) return;
   const detail = errorText((await res.json().catch(() => ({}))) as { error?: unknown });
-  throw new CliError(`Tesna refused the credentials this run sends before any test ran (it answered ${res.status}${detail ? `: ${detail}` : ""}).`, EXIT.failed);
+  const sent = res.status === 401 || res.status === 403;
+  throw new CliError(
+    sent ? `Tesna refused the credentials this run sends before any test ran (it answered ${res.status}${detail ? `: ${detail}` : ""}).` : `Tesna answered ${res.status} to the first check, before any test ran${detail ? `: ${detail}` : ""}.`,
+    EXIT.failed,
+  );
 }
 
 async function proveWith(keys: string[], values: ProveValues, json: boolean, live: ReturnType<typeof progress>) {

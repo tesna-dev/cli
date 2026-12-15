@@ -717,45 +717,202 @@ function ciMode(text) {
     key: /^\s*token:\s*\S/m.test(code) || /TESNA_TOKEN/.test(code)
   };
 }
-var BINDING_LINE = /^(\s*binding:\s*)("[^"]*"|'[^']*'|[^\s#]+)(.*)$/;
-var isComment = (line) => line.trim().startsWith("#");
-function withBinding(text, binding) {
-  const value = JSON.stringify(binding);
-  const lines = text.split(`
-`);
-  let found = false;
-  let computed = false;
-  const replaced = lines.map((line) => {
-    const match = isComment(line) ? null : line.match(BINDING_LINE);
-    if (!match)
-      return line;
-    found = true;
-    computed ||= /^["']?\$/.test(match[2]);
-    return `${match[1]}${value}${match[3]}`;
+var KEY = /^(["']?)([\w.-]+)\1\s*:(?=\s|$)/;
+var USES = /^(\s*(?:- +)?)uses:\s*(?:"tesna-dev\/cli@[^"\s]*"|'tesna-dev\/cli@[^'\s]*'|tesna-dev\/cli@[^\s#"']*)\s*(?:#.*)?$/;
+var TESNA_USES = /^\s*(?:- +)?uses:\s*["']?tesna-dev\/cli@/;
+var BLOCK_HEADER = /^(\s*(?:- +)*)(?:["']?[\w.-]+["']?\s*:\s+)?[|>][+-]?\d?[+-]?\s*(?:#.*)?$/;
+var BINDING_ENTRY = /^(\s*)((?:"binding"|'binding'|binding)\s*:)(\s*)(.*)$/;
+var QUOTED = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/;
+var indentOf = (line) => line.search(/\S/);
+var pad = (n) => " ".repeat(n);
+var noCr = (line) => line.replace(/\r$/, "");
+function liveLines(lines) {
+  let limit = -1;
+  return lines.map((line) => {
+    const blank = line.trim() === "";
+    const inside = limit >= 0 && (blank || indentOf(line) > limit);
+    if (!inside)
+      limit = -1;
+    const live = !inside && !blank && !line.trim().startsWith("#");
+    const header = live ? BLOCK_HEADER.exec(line) : null;
+    if (header)
+      limit = header[1].length;
+    return live;
   });
-  if (found)
-    return computed ? undefined : replaced.join(`
-`);
-  const steps = lines.flatMap((line, i) => !isComment(line) && /^\s*(?:- )?uses:\s*["']?tesna-dev\/cli@/.test(line) ? [i] : []);
-  if (!steps.length)
-    return;
-  for (const i of steps.reverse()) {
-    const key = lines[i].search(/uses:/);
-    const pad = " ".repeat(key);
-    let at = -1;
-    for (let j = i + 1;j < lines.length && (lines[j].trim() === "" || lines[j].search(/\S/) >= key); j++) {
-      if (lines[j].search(/\S/) === key && /^with:\s*$/.test(lines[j].trim())) {
-        at = j;
+}
+function tesnaSteps(lines) {
+  const live = liveLines(lines);
+  const steps = [];
+  for (let i = 0;i < lines.length; i++) {
+    if (!live[i] || !TESNA_USES.test(lines[i]))
+      continue;
+    const head = USES.exec(lines[i]);
+    if (!head)
+      return;
+    const col = head[1].length;
+    let start = /- +$/.test(head[1]) ? i : -1;
+    for (let j = i - 1;j >= 0 && start < 0; j--) {
+      if (!live[j])
+        continue;
+      const dash = /^(\s*- +)/.exec(lines[j]);
+      if (dash && dash[1].length === col)
+        start = j;
+      else if (indentOf(lines[j]) < col)
+        return;
+    }
+    if (start < 0)
+      return;
+    let end = lines.length;
+    for (let k = i + 1;k < lines.length; k++) {
+      if (live[k] && indentOf(lines[k]) < col) {
+        end = k;
         break;
       }
     }
-    if (at >= 0)
-      lines.splice(at + 1, 0, `${pad}  binding: ${value}`);
-    else
-      lines.splice(i + 1, 0, `${pad}with:`, `${pad}  binding: ${value}`);
+    const entries = [];
+    for (let l = start;l < end; l++) {
+      if (!live[l] || l !== start && indentOf(lines[l]) > col)
+        continue;
+      const content = lines[l].slice(col);
+      const key = KEY.exec(content);
+      if (!key)
+        return;
+      entries.push({ at: l, key: key[2], rest: content.slice(key[0].length).trim() });
+    }
+    if (entries.filter((e) => e.key === "uses").length !== 1)
+      return;
+    const next = live.findIndex((on, k) => k > i && on);
+    if (next >= 0 && next < end && indentOf(lines[next]) > col)
+      return;
+    const step = { uses: i, col, indent: col + 2, bindings: [] };
+    const withs = entries.filter((e) => e.key === "with");
+    if (withs.length > 1)
+      return;
+    if (withs.length) {
+      const [w] = withs;
+      if (w.rest !== "" && !w.rest.startsWith("#"))
+        return;
+      step.withAt = w.at;
+      let child = -1;
+      let last = "";
+      for (let l = w.at + 1;l < end; l++) {
+        if (!live[l])
+          continue;
+        const at = indentOf(lines[l]);
+        if (at <= col)
+          break;
+        if (child < 0) {
+          child = at;
+          step.indent = at;
+        }
+        if (at < child)
+          return;
+        if (at > child) {
+          if (last === "binding")
+            return;
+          continue;
+        }
+        const key = KEY.exec(lines[l].slice(child));
+        if (!key)
+          return;
+        last = key[2];
+        if (last === "binding")
+          step.bindings.push(l);
+      }
+    }
+    steps.push(step);
   }
-  return lines.join(`
+  return steps;
+}
+function rewrite(line, value) {
+  const m = BINDING_ENTRY.exec(line);
+  if (!m)
+    return;
+  const [, lead, key, gap, rest] = m;
+  const quoted = QUOTED.exec(rest);
+  let current;
+  let tail;
+  if (quoted) {
+    current = quoted[0];
+    tail = rest.slice(current.length);
+  } else if (rest === "" || rest.startsWith("#")) {
+    current = "";
+    tail = rest;
+  } else if (/^[|>[{&*!%@`"']/.test(rest)) {
+    return;
+  } else {
+    const plain = /^(.*?)(\s+#.*)?$/.exec(rest);
+    current = plain[1];
+    tail = plain[2] ?? "";
+    if (/:(\s|$)/.test(current))
+      return;
+  }
+  if (!/^\s*(?:#.*)?$/.test(tail) || /\$\{\{|^["']?\$/.test(current))
+    return;
+  return current === "" ? `${lead}${key}${gap || " "}${value}${tail ? ` ${tail}` : ""}` : `${lead}${key}${gap}${value}${tail}`;
+}
+var commentOf = (line) => /\s#.*$/.exec(line)?.[0] ?? "";
+function sound(before, after, value) {
+  const was = tesnaSteps(before.map(noCr));
+  const now = tesnaSteps(after.map(noCr));
+  if (!was || !now || was.length !== now.length)
+    return false;
+  const holds = now.every((s) => {
+    if (s.bindings.length !== 1)
+      return false;
+    const m = BINDING_ENTRY.exec(noCr(after[s.bindings[0]]));
+    return Boolean(m) && m[4].startsWith(value) && /^\s*(?:#.*)?$/.test(m[4].slice(value.length));
+  });
+  if (!holds)
+    return false;
+  let i = 0;
+  for (const line of after) {
+    const old = before[i];
+    if (line === old)
+      i++;
+    else if (old !== undefined && BINDING_ENTRY.test(noCr(old)) && BINDING_ENTRY.test(noCr(line)) && BINDING_ENTRY.exec(noCr(old))[2] === BINDING_ENTRY.exec(noCr(line))[2] && commentOf(old) === commentOf(line))
+      i++;
+    else if (!/^\s*(?:with:|binding: ".*")\r?$/.test(line))
+      return false;
+  }
+  return i === before.length;
+}
+function carriesBinding(text) {
+  const lines = text.split(`
+`).map(noCr);
+  return (tesnaSteps(lines) ?? []).some((s) => s.bindings.some((at) => /^\s*["']?binding["']?\s*:\s*[^\s#]/.test(lines[at])));
+}
+function withBinding(text, binding) {
+  const value = JSON.stringify(binding);
+  const raw = text.split(`
 `);
+  const lines = raw.map(noCr);
+  const steps = tesnaSteps(lines);
+  if (!steps?.length)
+    return;
+  const out = [...raw];
+  const eol = text.includes(`\r
+`) ? "\r" : "";
+  for (const s of [...steps].reverse()) {
+    if (s.bindings.length > 1)
+      return;
+    if (s.bindings.length) {
+      const at = s.bindings[0];
+      const line = rewrite(lines[at], value);
+      if (line === undefined)
+        return;
+      out[at] = line + (raw[at].endsWith("\r") ? "\r" : "");
+      continue;
+    }
+    const anchor = s.withAt ?? s.uses;
+    const added = s.withAt === undefined ? [`${pad(s.col)}with:`, `${pad(s.col + 2)}binding: ${value}`] : [`${pad(s.indent)}binding: ${value}`];
+    const end = raw[anchor].endsWith("\r") ? "\r" : eol;
+    if (anchor === raw.length - 1 && end)
+      return;
+    out.splice(anchor + 1, 0, ...added.map((line) => line + end));
+  }
+  return sound(raw, out, value) ? out.join(`
+`) : undefined;
 }
 
 // src/demo.ts
@@ -1139,8 +1296,8 @@ async function readPending(url, repository, project) {
     return;
   try {
     const saved = JSON.parse(await readFile2(path, "utf8"));
-    const sound = saved && saved.url === url && typeof saved.request_code === "string" && typeof saved.approval_url === "string" && typeof saved.project === "string";
-    return sound && saved.repository.toLowerCase() === repository.toLowerCase() && saved.project.toLowerCase() === project.toLowerCase() ? saved : undefined;
+    const sound2 = saved && saved.url === url && typeof saved.request_code === "string" && typeof saved.approval_url === "string" && typeof saved.project === "string";
+    return sound2 && saved.repository.toLowerCase() === repository.toLowerCase() && saved.project.toLowerCase() === project.toLowerCase() ? saved : undefined;
   } catch {
     return;
   }
@@ -1253,12 +1410,12 @@ async function keylessSetup(c) {
   const left = c.workflow ? "The workflow was not changed." : "No workflow was written.";
   const again = `${INIT_CI}${c.remote ? "" : ` --repository ${repository}`}`;
   const blocked = (message) => ({ mode: "blocked", repository, message });
-  const unavailable = (why) => c.workflow ? blocked(`${why}, so init can't renew the binding code. ${left}`) : { mode: "key", repository, why };
-  if (!repository) {
-    return blocked(`Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github.com address the CLI can read (a host alias such as git@work:acme/shop.git isn't). Run \`${INIT_CI} --repository owner/name\` with the name GitHub shows. ${left}`);
-  }
+  const unavailable = (why) => c.workflow ? { mode: "left", repository } : { mode: "key", repository, why };
   if (c.admin === false)
     return unavailable(NOT_ADMIN);
+  if (!repository) {
+    return blocked(`Keyless CI needs the GitHub repository's name, and this folder's origin remote is missing or isn't a github.com address the CLI can read (a host alias such as git@work:acme/shop.git isn't). Run \`${INIT_CI} --repository owner/name\` with the name GitHub shows. On GitHub Enterprise Server keyless CI isn't offered (Tesna trusts tokens issued by github.com): use the key-based workflow in the README. ${left}`);
+  }
   const saved = await readPending(c.url, repository, project);
   if (saved?.binding_code)
     return { mode: "keyless", repository, project: saved.project, binding: saved.binding_code };
@@ -1280,9 +1437,10 @@ async function keylessSetup(c) {
   if (asked.kind === "trusted") {
     if (asked.bound)
       return { mode: "keyless", repository, project };
-    if (c.workflow)
+    if (c.workflow && c.carriesBinding)
       return { mode: "keyless", repository, project, unused: true };
-    return blocked(`Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again. Left alone, it stops counting a day after the code was issued, and \`${INIT_CI}\` then asks again.`);
+    const revoke = `Tesna already has an approval for ${repository} that no workflow has used yet, and its one-time binding code was handed out earlier, so it can't be given again. A workspace owner or admin revokes it in Settings > API keys, then run \`${INIT_CI}\` again.`;
+    return blocked(c.workflow ? revoke : `${revoke} Left alone, it stops counting a day after the code was issued, and \`${INIT_CI}\` then asks again.`);
   }
   const pending = { url: c.url, repository, project, request_code: asked.requestCode, approval_url: asked.approvalUrl };
   await savePending(pending);
@@ -1942,7 +2100,7 @@ test: ${runner.test}
     const path = existingWorkflow ? undefined : workflowPath(root, sub);
     if ((path || renewable) && !opts.dryRun) {
       if (renewable && withBinding(existingText, "placeholder") === undefined) {
-        keyless = { mode: "blocked", message: `${existingWorkflow} keeps its binding code where init can't rewrite it, so it asked Tesna for nothing and changed nothing. Delete the file and run \`${INIT_CI}\` to write a new one.` };
+        keyless = { mode: "blocked", message: `${existingWorkflow} holds its binding code, or the step that takes it, where init can't safely rewrite it, so it asked Tesna for nothing and changed nothing. Delete the file and run \`${INIT_CI}\` to write a new one.` };
       } else {
         keyless = await keylessSetup({
           url: (await settings()).url,
@@ -1952,6 +2110,7 @@ test: ${runner.test}
           interactive: !json && Boolean(process.stdin.isTTY) && !process.env.CI,
           remote: !opts.repository,
           workflow: renewable ? existingWorkflow : undefined,
+          carriesBinding: renewable ? carriesBinding(existingText) : undefined,
           say: (text) => process.stderr.write(text),
           open: openBrowser
         });
@@ -2134,6 +2293,9 @@ Then run this again to ${verb} ${ci.file}:
   } else if (ci.mode === "blocked") {
     console.log(`
 Not finished: ${ci.message}`);
+  } else if (ci.mode === "left") {
+    console.log(`
+${ci.file} already runs tesna prove, so init left it as it is. When a run is refused, a workspace owner or admin renews the binding code with \`${INIT_CI}\`.`);
   } else if (ci.kept === "key") {
     console.log(`
 ${ci.file} already runs tesna prove with a CI key, so init left it alone. To switch to keyless CI, delete ${ci.file} and run \`${INIT_CI}\` again.`);
@@ -2492,7 +2654,8 @@ async function preflight() {
   if (res.ok)
     return;
   const detail = errorText(await res.json().catch(() => ({})));
-  throw new CliError(`Tesna refused the credentials this run sends before any test ran (it answered ${res.status}${detail ? `: ${detail}` : ""}).`, EXIT.failed);
+  const sent = res.status === 401 || res.status === 403;
+  throw new CliError(sent ? `Tesna refused the credentials this run sends before any test ran (it answered ${res.status}${detail ? `: ${detail}` : ""}).` : `Tesna answered ${res.status} to the first check, before any test ran${detail ? `: ${detail}` : ""}.`, EXIT.failed);
 }
 async function proveWith(keys, values, json, live) {
   const { config, sub } = await findConfig();
