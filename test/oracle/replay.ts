@@ -43,7 +43,7 @@ function reporterOf(text: string) {
     const dir = mkdtempSync(join(tmpdir(), "tesna-oracle-reporter-"));
     const source = join(dir, /export default/.test(text) ? "reporter.mjs" : "reporter.cjs");
     writeFileSync(source, text);
-    loaded.set(text, import(pathToFileURL(source).href).then((m) => m.default));
+    loaded.set(text, import(pathToFileURL(source).href).then((m) => (rmSync(dir, { recursive: true, force: true }), m.default)));
   }
   return loaded.get(text)!;
 }

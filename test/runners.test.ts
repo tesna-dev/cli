@@ -51,23 +51,38 @@ test("an import that cannot resolve inside a pytest test is not a failed check",
   assert.equal(read(body, "pytest {files}").get("test_a"), "errored");
 });
 
-test("a Playwright failure with no facts for it is not a failed check, whatever the test command says, and says how to let Tesna see", () => {
+test("a Playwright failure with no facts for it is not a failed check, whatever the test command says", () => {
   for (const command of [PLAYWRIGHT, WRAPPER, "npx vitest run"]) {
-    const failures = new Map<string, string>();
-    assert.equal(read(playwright("tes-1.a one"), command, undefined, failures).get("tes-1.a one"), "errored", command);
-    assert.ok([...failures.values()][0].endsWith(`\u0001${ADVICE.blind}`), command);
+    assert.equal(read(playwright("tes-1.a one"), command).get("tes-1.a one"), "errored", command);
+    assert.equal(read(playwright("tes-1.a one"), command, "{}").get("tes-1.a one"), "errored", command);
   }
+});
+
+test("the advice to run `playwright test` directly is shown when the command names it or Tesna's reporter wrote a facts file, never for a report that only looks like Playwright's", () => {
+  const advice = (command: string, facts?: string) => {
+    const failures = new Map<string, string>();
+    read(playwright("tes-1.a one"), command, facts, failures);
+    return [...failures.values()][0].split("\u0001")[1];
+  };
+  assert.equal(advice(PLAYWRIGHT), ADVICE.blind);
+  assert.equal(advice(WRAPPER, "{}"), ADVICE.blind);
+  assert.equal(advice("npx vitest run", "{}"), ADVICE.blind);
+  assert.equal(advice(WRAPPER), undefined);
+  assert.equal(advice("npx vitest run"), undefined);
+  assert.equal(advice("pytest {files}"), undefined);
 });
 
 test("a Playwright failure is a failed check only when every attempt's facts say the body ran and an error came from the body, whatever the test command says", () => {
   const key = ["chromium", "a.spec.ts", "tes-1.a one"].join(SEP);
   for (const command of [PLAYWRIGHT, WRAPPER]) {
     for (const [facts, want] of [
-      [[[true, true]], "failed"],
-      [[[true, true], [true, true]], "failed"],
-      [[[true, true], [false, true]], "errored"],
-      [[[false, true]], "errored"],
-      [[[true, false]], "errored"],
+      [[[true, true, true]], "failed"],
+      [[[true, true, true], [true, true, true]], "failed"],
+      [[[true, true, true], [false, true, true]], "errored"],
+      [[[false, true, true]], "errored"],
+      [[[true, false, true]], "errored"],
+      [[[true, true, false]], "errored"],
+      [[[true, true, true], [true, true, false]], "errored"],
     ] as const) {
       assert.equal(read(playwright("tes-1.a one"), command, JSON.stringify({ [key]: facts })).get("tes-1.a one"), want, `${command} ${JSON.stringify(facts)}`);
     }
@@ -76,7 +91,7 @@ test("a Playwright failure is a failed check only when every attempt's facts say
 
 test("the same name in two projects is told apart by the project, with or without the project in the test name", () => {
   const key = (project: string) => [project, "a.spec.ts", "tes-1.a one"].join(SEP);
-  const facts = JSON.stringify({ [key("one")]: [[true, true]], [key("two")]: [[false, true]] });
+  const facts = JSON.stringify({ [key("one")]: [[true, true, true]], [key("two")]: [[false, true, true]] });
   for (const prefixed of [false, true]) {
     const name = (p: string) => `${prefixed ? `[${p}] ` : ""}tes-1.a one`;
     assert.equal(read(playwright(name("one"), "one"), PLAYWRIGHT, facts).get(name("one")), "failed");
@@ -103,10 +118,18 @@ test("a row that Tesna could not read says what failed and, separately, what to 
   assert.doesNotMatch(v.message!, /errored before it could check anything/);
 });
 
+test("a pytest xfail(strict) test that passed is not a failed check, and is not told to change the traceback style", () => {
+  const failures = new Map<string, string>();
+  const xml = pytest(`<testcase classname="tests.test_x" name="test_a"><failure message="[XPASS(strict)] ">[XPASS(strict)] </failure></testcase>`);
+  assert.equal(read(xml, "pytest {files}", undefined, failures).get("test_a"), "errored");
+  assert.equal(failures.get("test_a"), `[XPASS(strict)]\u0001${ADVICE.xpass}`);
+  assert.doesNotMatch(ADVICE.xpass, /--tb/);
+});
+
 test("a report with no rules still reads a Playwright failure as not a failed check, and a facts file that cannot be read gives no facts", () => {
   assert.equal(parseJUnit(playwright("tes-1.a one")).get("tes-1.a one"), "errored");
   assert.equal(parseFacts("not json").size, 0);
-  assert.equal(parseFacts('{"a":[[true,true]],"b":[[1,2]],"c":[]}').size, 1);
+  assert.equal(parseFacts('{"a":[[true,true,true]],"b":[[1,2,3]],"c":[],"d":[[true,true]]}').size, 1);
   assert.equal(parseJUnit(`<testsuite><testcase name="x" classname="y"><failure message="boom" type="AssertionError">boom</failure></testcase></testsuite>`, undefined, rulesFor("npx vitest run")).get("x"), "failed");
   assert.equal(find(new Map([["tes-1.a one", "failed" as Outcome]]), { story: "TES-1", title: "x", test_key: "tes-1.a" }), "failed");
 });

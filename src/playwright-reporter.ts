@@ -31,10 +31,10 @@ class TesnaReporter {
     const start = result.startTime.getTime();
     const up = notes.some((e) => e.up);
     const stray = notes.some((e) => !e.up && e.t >= start);
-    const raised = up && !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
+    const raised = !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
     const path = test.titlePath();
     const key = [path[1], path[2], path.slice(3).join(" \\u203A ")].join(SEP);
-    (this.seen[key] ??= []).push([ran, raised]);
+    (this.seen[key] ??= []).push([ran, raised, up]);
   }
   onEnd() {
     if (process.env.TESNA_PLAYWRIGHT_FACTS) writeFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, JSON.stringify(this.seen));
@@ -42,27 +42,4 @@ class TesnaReporter {
 }
 
 module.exports = TesnaReporter;
-`;
-
-export const PRELOAD = `const { appendFileSync } = require("node:fs");
-
-const file = process.env.TESNA_PLAYWRIGHT_UNHANDLED;
-const note = (more) => {
-  const w = process.env.TEST_WORKER_INDEX;
-  if (!file || w === undefined) return;
-  try {
-    appendFileSync(file, JSON.stringify({ w: Number(w), t: Date.now(), ...more }) + "\\n");
-  } catch {}
-};
-process.on("uncaughtExceptionMonitor", () => note({}));
-process.on("unhandledRejection", (reason) => {
-  note({});
-  if (process.listenerCount("unhandledRejection") === 1) throw reason;
-});
-const timer = setInterval(() => {
-  if (process.env.TEST_WORKER_INDEX === undefined) return;
-  note({ up: true });
-  clearInterval(timer);
-}, 10);
-timer.unref();
 `;

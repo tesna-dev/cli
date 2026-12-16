@@ -42,5 +42,5 @@ for (const row of rows) {
 console.log(`replay differs from the real run in ${mismatched} of ${shapes.length} shapes`);
 if (out) {
   mkdirSync(dirname(resolve(out)), { recursive: true });
-  writeFileSync(out, `${JSON.stringify(shapes.map(({ was, ...s }) => ({ ...s, ids: s.ids.slice(0, 3) })))}\n`);
+  writeFileSync(out, `${JSON.stringify(shapes.map((s) => ({ ...s, ids: s.ids.slice(0, 3) })))}\n`);
 }

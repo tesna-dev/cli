@@ -37,7 +37,7 @@ const PW = (text: string, detail = "") => `<failure message="pay.spec.ts:3:5 pay
 const E2E_VERDICTS = ["ASSERTION_FAILED", "LOCATOR_NOT_FOUND", "LOCATOR_AMBIGUOUS", "ACTION_FAILED", "AUTHENTICATION_FAILED"];
 const E2E_BLOCKED = ["ASSERTION_INCONCLUSIVE", "STEP_NO_CONCLUSION", "MODEL_OUTPUT_INVALID", "MODEL_REFUSED", "CONTEXT_OVERFLOW", "STEP_BUDGET_EXHAUSTED", "STEP_TIMEOUT", "AUTOMATION_UNSUPPORTED", "APP_NOT_OPEN"];
 
-type Report = { said: string; body: string; checked: (r: Runner) => boolean; shows: "passed" | "skipped" | "failed or errored"; by?: (r: Runner) => boolean; facts?: [boolean, boolean][]; fn?: string; suite?: string };
+type Report = { said: string; body: string; checked: (r: Runner) => boolean; shows: "passed" | "skipped" | "failed or errored"; by?: (r: Runner) => boolean; facts?: [boolean, boolean, boolean][]; fn?: string; suite?: string };
 
 const REPORTS: Report[] = [
   { said: "passed", body: "", checked: () => false, shows: "passed" },
@@ -47,7 +47,7 @@ const REPORTS: Report[] = [
   {
     said: "failed a check in a test named after a refused connection",
     body: PW("expect(received).toBe(expected)", "Expected: 1\n Received: 2"),
-    facts: [[true, true]],
+    facts: [[true, true, true]],
     checked: () => true,
     shows: "failed or errored",
     by: (r) => !r.e2e,
@@ -55,13 +55,15 @@ const REPORTS: Report[] = [
   { said: "threw an error", body: `<error message="o.missing is not a function" type="TypeError"/>`, checked: (r) => Boolean(r.unknown), shows: "failed or errored" },
   ...(
     [
-      ["failed in the test body", [[true, true]], true],
-      ["failed in a hook or fixture before the body", [[false, false]], false],
-      ["failed in a hook or fixture before the body and something else raised too", [[false, true]], false],
-      ["passed the body and failed in a hook or fixture after it", [[true, false]], false],
-      ["failed the body on one attempt and in a hook on another", [[true, true], [false, true]], false],
-      ["failed in the body on every attempt", [[true, true], [true, true]], true],
-    ] as [string, [boolean, boolean][], boolean][]
+      ["failed in the test body", [[true, true, true]], true],
+      ["failed in a hook or fixture before the body", [[false, false, true]], false],
+      ["failed in a hook or fixture before the body and something else raised too", [[false, true, true]], false],
+      ["passed the body and failed in a hook or fixture after it", [[true, false, true]], false],
+      ["failed the body on one attempt and in a hook on another", [[true, true, true], [false, true, true]], false],
+      ["failed in the body on every attempt", [[true, true, true], [true, true, true]], true],
+      ["failed in the test body with Tesna's script not loaded in the worker", [[true, true, false]], false],
+      ["failed in the body on one attempt and the script was not loaded on another", [[true, true, true], [true, true, false]], false],
+    ] as [string, [boolean, boolean, boolean][], boolean][]
   ).map(([said, facts, check]): Report => ({ said: `${said} (Playwright)`, body: PW("page.click: Timeout 300ms exceeded."), facts, checked: () => check, shows: "failed or errored", by: (r) => Boolean(r.playwright) })),
   { said: "failed in the test body, with no facts from Playwright", body: PW("page.click: Timeout 300ms exceeded."), checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
   ...(

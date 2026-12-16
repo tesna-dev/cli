@@ -3,8 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { PRELOAD, REPORTER } from "./playwright-reporter.ts";
+import { REPORTER } from "./playwright-reporter.ts";
 
 const exec = promisify(execFile);
 
@@ -54,16 +55,19 @@ type Entry = { tag: "failure" | "error"; type: string; message: string; inner: s
 
 type Report = { pytest: boolean };
 
-type Reader = (entry: Entry, report: Report) => "errored" | "failed" | { advice: string } | undefined;
+type Reader = (entry: Entry, report: Report, rules: Rules) => "errored" | "failed" | { advice: string } | undefined;
 
-export type Facts = Map<string, [boolean, boolean][]>;
+export type Facts = Map<string, [boolean, boolean, boolean][]>;
 
-export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; facts?: Facts };
+export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; facts?: Facts; playwright?: boolean };
 
 export const ADVICE = {
   blind: "Tesna could not see inside this Playwright run, so it cannot say the test failed at its check. Run `playwright test` directly as `test:` in tesna.yaml.",
   playwright: "Tesna counts a Playwright failure as a failed check only when the error comes from the test itself and every hook and fixture around it finished. Make the test fail at an assertion on the base commit.",
+  preload:
+    "Tesna's script did not load in the Playwright worker, so it cannot say the test failed at its check. This usually means the test command sets NODE_OPTIONS and replaces Tesna's value. Append to it instead, for example NODE_OPTIONS=\"$NODE_OPTIONS --max-old-space-size=4096\".",
   pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml.",
+  xpass: "This test is marked `xfail(strict=True)` and passed, which pytest reports as a failure. Remove the marker, or make the test fail without your change.",
 };
 
 export const ADVICE_MARK = "\u0001";
@@ -74,7 +78,7 @@ export function parseFacts(text: string): Facts {
   const facts: Facts = new Map();
   try {
     for (const [key, attempts] of Object.entries(JSON.parse(text) as Record<string, unknown>)) {
-      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && typeof a[0] === "boolean" && typeof a[1] === "boolean")) facts.set(key, attempts as [boolean, boolean][]);
+      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && a.length === 3 && a.every((x) => typeof x === "boolean"))) facts.set(key, attempts as [boolean, boolean, boolean][]);
     }
   } catch {}
   return facts;
@@ -82,15 +86,17 @@ export function parseFacts(text: string): Facts {
 
 const PLAYWRIGHT_HEADER = /^(?:\[[^\]]*\] › )*.+?:\d+:\d+ › /;
 
-const playwrightReader: Reader = ({ inner }) => (PLAYWRIGHT_HEADER.test(inner.trim().split("\n")[0]) ? { advice: ADVICE.blind } : undefined);
+const playwrightReader: Reader = ({ inner }, _report, rules) => (PLAYWRIGHT_HEADER.test(inner.trim().split("\n")[0]) ? (rules.facts || rules.playwright ? { advice: ADVICE.blind } : "errored") : undefined);
 
 const IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
 const SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
+const XPASS = /^\[XPASS\(strict\)\]/;
 const FIRST_ENTRY = /^\s*\S[^\n]*?:\d+: in (\S+)/;
 
 const pytestReader: Reader = ({ tag, type, message, inner, name }, report) => {
   if (!report.pytest || tag !== "failure" || type !== "") return undefined;
   if (IMPORT.test(message.trim()) || SYNTAX.test(message)) return "errored";
+  if (XPASS.test(message.trim())) return { advice: ADVICE.xpass };
   const starts = inner.match(FIRST_ENTRY)?.[1];
   if (starts === undefined) return { advice: ADVICE.pytest };
   return starts === name.replace(/\[[\s\S]*$/, "") ? "failed" : "errored";
@@ -127,11 +133,11 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     let advice = "";
     const decide = (fallback: "errored" | "failed"): Outcome => {
       if (seen) {
-        if (seen.every(([ran, raised]) => ran && raised)) return "failed";
-        advice = ADVICE.playwright;
+        if (seen.every(([ran, raised, loaded]) => ran && raised && loaded)) return "failed";
+        advice = seen.some(([, , loaded]) => !loaded) ? ADVICE.preload : ADVICE.playwright;
         return "errored";
       }
-      const read = READERS.map((reader) => reader(entry!, report)).find((o) => o !== undefined);
+      const read = READERS.map((reader) => reader(entry!, report, rules)).find((o) => o !== undefined);
       if (typeof read === "object") {
         advice = read.advice;
         return "errored";
@@ -382,6 +388,13 @@ export function pytestCommand(template: string) {
   return runnersIn(template).some((r) => r.name === "pytest") ? template.replace(PYTEST_TB, "--tb=short") : template;
 }
 
+const PRELOAD = fileURLToPath(new URL("./preload.cjs", import.meta.url));
+
+export const withPreload = (current: string | undefined, preload = PRELOAD) =>
+  existsSync(preload) ? [current, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" ") : current;
+
+export type RunOptions = { again?: boolean; classify?: boolean };
+
 export async function runTests(
   dir: string,
   template: string,
@@ -389,30 +402,27 @@ export async function runTests(
   quiet: boolean,
   failures?: Map<string, string>,
   junit = join(dir, ".tesna-junit.xml"),
-  again = false,
+  { again = false, classify = true }: RunOptions = {},
 ) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e) await rm(e2e, { force: true });
   await rm(junit, { force: true });
-  const scratch = await mkdtemp(join(tmpdir(), "tesna-run-"));
-  const reporter = join(scratch, "reporter.cjs");
-  const factsFile = join(scratch, "facts.json");
-  const preload = join(scratch, "unhandled.cjs");
-  await writeFile(reporter, REPORTER);
-  await writeFile(preload, PRELOAD);
+  const scratch = classify ? await mkdtemp(join(tmpdir(), "tesna-run-")) : undefined;
+  const env: NodeJS.ProcessEnv = { TESNA_JUNIT: junit, JEST_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit };
+  const factsFile = scratch && join(scratch, "facts.json");
   try {
-    await shell(testCommand(pytestCommand(again ? rerunCommand(template) : template), files, junit), dir, quiet, {
-      TESNA_JUNIT: junit,
-      JEST_JUNIT_OUTPUT_FILE: junit,
-      PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
-      PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
-      PW_TEST_REPORTER: reporter,
-      TESNA_PLAYWRIGHT_FACTS: factsFile,
-      TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" "),
-      PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" "),
-    });
-    const facts = parseFacts(await readFile(factsFile, "utf8").catch(() => "{}"));
+    if (scratch) {
+      await writeFile(join(scratch, "reporter.cjs"), REPORTER);
+      Object.assign(env, {
+        PW_TEST_REPORTER: join(scratch, "reporter.cjs"),
+        TESNA_PLAYWRIGHT_FACTS: factsFile,
+        TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
+        PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" "),
+      });
+      env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS);
+    }
+    await shell(testCommand(classify ? pytestCommand(again ? rerunCommand(template) : template) : template, files, junit), dir, quiet, env);
+    const facts = factsFile ? await readFile(factsFile, "utf8").then(parseFacts, () => undefined) : undefined;
     for (const path of e2e ? [junit, e2e] : [junit]) {
       try {
         return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts));
@@ -420,7 +430,7 @@ export async function runTests(
     }
     return new Map<string, Outcome>();
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (scratch) await rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -503,9 +513,9 @@ export async function proveCommit(opts: {
       if (plan.files.length) {
         for (let i = 1; i <= RERUNS; i++) {
           opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
-          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, true));
+          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, { again: true }));
           const rerunFailures = new Map<string, string>();
-          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, true));
+          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, { again: true }));
           reruns.afterFailures!.push(rerunFailures);
         }
       }
@@ -665,6 +675,7 @@ export function rulesFor(command: string, facts?: Facts): Rules {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
     facts,
+    playwright: found.some((r) => r.name === "Playwright"),
   };
 }
 

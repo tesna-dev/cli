@@ -84,26 +84,26 @@ test("pytest end to end: a failure Tesna cannot read the start of is never prove
 });
 
 const PLAYWRIGHT_FAILURE = `<testsuites><testsuite name="a.spec.ts" hostname="chromium"><testcase name="tes-1.p one" classname="a.spec.ts"><failure message="a.spec.ts:3:5 tes-1.p one" type="FAILURE">a.spec.ts:3:5 › tes-1.p one\n\n Error: boom</failure></testcase></testsuite></testsuites>`;
-const FACTS = (attempt: boolean[]) => JSON.stringify({ "chromium\u0001a.spec.ts\u0001tes-1.p one": [attempt] });
+const FACTS = (...attempt: boolean[]) => JSON.stringify({ "chromium\u0001a.spec.ts\u0001tes-1.p one": [attempt] });
 const playwright = (extra: Files) => ({
   ...repo("npx playwright test {files} --reporter=junit", PLAYWRIGHT_FAILURE, extra, xml({ "tes-1.p one": "passed" })),
   cases: [{ title: "The discount is applied", test_key: "tes-1.p" }],
 });
 
 test("Playwright end to end: a failure whose facts say the body ran and raised is proven, and Tesna asks for the facts with a CommonJS reporter and a preload", async () => {
-  await withRepo(playwright({ "facts.before.json": FACTS([true, true]) }), async ({ prove, uploads, log }) => {
+  await withRepo(playwright({ "facts.before.json": FACTS(true, true, true) }), async ({ prove, uploads, log }) => {
     const { code, stdout } = await prove();
     assert.equal(code, 0);
     assert.match(stdout, /✓ proven/);
     assert.deepEqual(uploads[0].results.map((r) => [r.status, r.proof]), [["passed", "proven"]]);
     const seen = (await log()).filter((l) => l.startsWith("reporter="));
-    assert.ok(seen.every((l) => /^reporter=reporter\.cjs preload=(?:.* )?--require ".*unhandled\.cjs" notes=.*unhandled\.log$/.test(l)));
+    assert.ok(seen.every((l) => /^reporter=reporter\.cjs preload=(?:.* )?--require ".*preload\.cjs" notes=.*unhandled\.log$/.test(l)));
   });
 });
 
 test("Playwright end to end: a failure whose facts say a hook, a fixture or an unattributed error was involved is never proven", async () => {
-  for (const attempt of [[false, true], [true, false], [false, false]]) {
-    await withRepo(playwright({ "facts.before.json": FACTS(attempt) }), async ({ prove, uploads }) => {
+  for (const attempt of [[false, true, true], [true, false, true], [false, false, true]]) {
+    await withRepo(playwright({ "facts.before.json": FACTS(...attempt) }), async ({ prove, uploads }) => {
       const { code, stdout } = await prove(["--json"]);
       neverProven(code, stdout, uploads);
       const verdict = JSON.parse(stdout).verdicts[0];
@@ -111,6 +111,17 @@ test("Playwright end to end: a failure whose facts say a hook, a fixture or an u
       assert.equal(verdict.advice, ADVICE.playwright);
     });
   }
+});
+
+test("Playwright end to end: a failure from a worker that never loaded Tesna's script is never proven, and the row names NODE_OPTIONS and says to append to it", async () => {
+  await withRepo(playwright({ "facts.before.json": FACTS(true, true, false) }), async ({ prove, uploads }) => {
+    const { code, stdout } = await prove(["--json"]);
+    neverProven(code, stdout, uploads);
+    const verdict = JSON.parse(stdout).verdicts[0];
+    assert.equal(verdict.verdict, "no_baseline");
+    assert.equal(verdict.advice, ADVICE.preload);
+    assert.match(verdict.advice, /NODE_OPTIONS="\$NODE_OPTIONS --max-old-space-size=4096"/);
+  });
 });
 
 test("Playwright end to end: with no facts at all a failure is never proven, and the way to let Tesna see is in the row", async () => {

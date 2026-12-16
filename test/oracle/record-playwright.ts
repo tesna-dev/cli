@@ -14,7 +14,6 @@ function marks(dir: string, id: string) {
 export async function runPlaywright({ scratch, version, prove, code, only, browsers, here }: Ctx) {
   const cases = playwrightCases().filter((c) => (browsers || !c.browser) && (!only || c.id === only || c.description.includes(only)));
   const shapes = new Map<string, Shape>();
-  const original = process.env.NODE_OPTIONS;
   for (const retries of [0, 2]) {
     for (const projects of [1, 2]) {
       const config = `retries${retries}-projects${projects}`;
@@ -32,8 +31,6 @@ export async function runPlaywright({ scratch, version, prove, code, only, brows
       const rawFile = join(dir, "raw.json");
       process.env.MARK = join(dir, "marks");
       process.env.TESNA_ORACLE_RAW = rawFile;
-      process.env.TESNA_ORACLE_EVENTS = join(dir, "events.log");
-      process.env.NODE_OPTIONS = [original, `--require "${join(here, "events-preload.cjs")}"`].filter(Boolean).join(" ");
       process.env.PLAYWRIGHT_BROWSERS_PATH = join(scratch, "browsers");
       const results = await prove.runTests(dir, `npx playwright test {files} --reporter=junit,${join(here, "dump-reporter.cjs")}`, [], true, undefined, junit);
       const xml = readFileSync(junit, "utf8");

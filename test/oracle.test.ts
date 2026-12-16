@@ -16,13 +16,29 @@ const PLAYWRIGHT = [...recorded.keys()].filter((k) => k.startsWith("playwright-"
 const BROWSER = PLAYWRIGHT.filter((k) => /-1\.(?:58|66)\./.test(k));
 
 const rows = new Map<string, Awaited<ReturnType<typeof measure>>["rows"]>();
-for (const [name, shapes] of recorded) rows.set(name, (await measure(code, shapes)).rows);
+const mismatched = new Map<string, number>();
+for (const [name, shapes] of recorded) {
+  const measured = await measure(code, shapes);
+  rows.set(name, measured.rows);
+  mismatched.set(name, measured.mismatched);
+}
 
 async function readings(file: string, description: string, config?: string) {
   const found = recorded.get(file)!.filter((s) => (!config || s.config === config) && s.note.split(" | ").some((n) => n === `${s.config} ${description}`));
   assert.ok(found.length, `${file} has no recorded shape for "${description}"`);
   return [...new Set(await Promise.all(found.map((s) => replay(code, s))))].sort();
 }
+
+const WITH_THE_SHIPPED_SCRIPT = ["playwright-1.45.3", "playwright-1.58.2"];
+
+test("the recordings made with the shipped preload keep the reading of the real run for every shape, and replaying them through the code gives the same reading", () => {
+  for (const name of WITH_THE_SHIPPED_SCRIPT) {
+    const shapes = recorded.get(name)!;
+    assert.deepEqual(shapes.filter((s) => s.was === undefined).map((s) => s.note), [], `${name} has shapes with no real reading`);
+    assert.equal(mismatched.get(name), 0, `${name}: replay differs from the real run`);
+  }
+  for (const [name, count] of mismatched) assert.equal(count, 0, `${name}: replay differs from the real run in ${count} shapes`);
+});
 
 test("the recorded runs cover Playwright 1.40.1, 1.45.3, 1.50.1, 1.58.2 and 1.66.0, pytest, Vitest and Jest", () => {
   assert.deepEqual([...recorded.keys()], ["jest", "playwright-1.40.1", "playwright-1.45.3", "playwright-1.50.1", "playwright-1.58.2", "playwright-1.66.0", "pytest", "vitest"]);

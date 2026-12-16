@@ -39,7 +39,7 @@ var package_default = {
     "ai-agents"
   ],
   scripts: {
-    build: "bun build src/bin.ts --target node --outfile dist/tesna.mjs",
+    build: `bun build src/bin.ts --target node --outfile dist/tesna.mjs && node -e "fs.copyFileSync('src/preload.cjs', 'dist/preload.cjs')"`,
     test: "node --test test/*.test.ts",
     prepublishOnly: "npm run build && npm test"
   },
@@ -59,6 +59,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 // src/playwright-reporter.ts
@@ -95,10 +96,10 @@ class TesnaReporter {
     const start = result.startTime.getTime();
     const up = notes.some((e) => e.up);
     const stray = notes.some((e) => !e.up && e.t >= start);
-    const raised = up && !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
+    const raised = !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
     const path = test.titlePath();
     const key = [path[1], path[2], path.slice(3).join(" \\u203A ")].join(SEP);
-    (this.seen[key] ??= []).push([ran, raised]);
+    (this.seen[key] ??= []).push([ran, raised, up]);
   }
   onEnd() {
     if (process.env.TESNA_PLAYWRIGHT_FACTS) writeFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, JSON.stringify(this.seen));
@@ -106,28 +107,6 @@ class TesnaReporter {
 }
 
 module.exports = TesnaReporter;
-`;
-var PRELOAD = `const { appendFileSync } = require("node:fs");
-
-const file = process.env.TESNA_PLAYWRIGHT_UNHANDLED;
-const note = (more) => {
-  const w = process.env.TEST_WORKER_INDEX;
-  if (!file || w === undefined) return;
-  try {
-    appendFileSync(file, JSON.stringify({ w: Number(w), t: Date.now(), ...more }) + "\\n");
-  } catch {}
-};
-process.on("uncaughtExceptionMonitor", () => note({}));
-process.on("unhandledRejection", (reason) => {
-  note({});
-  if (process.listenerCount("unhandledRejection") === 1) throw reason;
-});
-const timer = setInterval(() => {
-  if (process.env.TEST_WORKER_INDEX === undefined) return;
-  note({ up: true });
-  clearInterval(timer);
-}, 10);
-timer.unref();
 `;
 
 // src/prove.ts
@@ -172,7 +151,9 @@ var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNRE
 var ADVICE = {
   blind: "Tesna could not see inside this Playwright run, so it cannot say the test failed at its check. Run `playwright test` directly as `test:` in tesna.yaml.",
   playwright: "Tesna counts a Playwright failure as a failed check only when the error comes from the test itself and every hook and fixture around it finished. Make the test fail at an assertion on the base commit.",
-  pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml."
+  preload: `Tesna's script did not load in the Playwright worker, so it cannot say the test failed at its check. This usually means the test command sets NODE_OPTIONS and replaces Tesna's value. Append to it instead, for example NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=4096".`,
+  pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml.",
+  xpass: "This test is marked `xfail(strict=True)` and passed, which pytest reports as a failure. Remove the marker, or make the test fail without your change."
 };
 var ADVICE_MARK = "\x01";
 var SEP = "\x01";
@@ -180,23 +161,26 @@ function parseFacts(text) {
   const facts = new Map;
   try {
     for (const [key, attempts] of Object.entries(JSON.parse(text))) {
-      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && typeof a[0] === "boolean" && typeof a[1] === "boolean"))
+      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && a.length === 3 && a.every((x) => typeof x === "boolean")))
         facts.set(key, attempts);
     }
   } catch {}
   return facts;
 }
 var PLAYWRIGHT_HEADER = /^(?:\[[^\]]*\] › )*.+?:\d+:\d+ › /;
-var playwrightReader = ({ inner }) => PLAYWRIGHT_HEADER.test(inner.trim().split(`
-`)[0]) ? { advice: ADVICE.blind } : undefined;
+var playwrightReader = ({ inner }, _report, rules) => PLAYWRIGHT_HEADER.test(inner.trim().split(`
+`)[0]) ? rules.facts || rules.playwright ? { advice: ADVICE.blind } : "errored" : undefined;
 var IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
 var SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
+var XPASS = /^\[XPASS\(strict\)\]/;
 var FIRST_ENTRY = /^\s*\S[^\n]*?:\d+: in (\S+)/;
 var pytestReader = ({ tag, type, message, inner, name }, report) => {
   if (!report.pytest || tag !== "failure" || type !== "")
     return;
   if (IMPORT.test(message.trim()) || SYNTAX.test(message))
     return "errored";
+  if (XPASS.test(message.trim()))
+    return { advice: ADVICE.xpass };
   const starts = inner.match(FIRST_ENTRY)?.[1];
   if (starts === undefined)
     return { advice: ADVICE.pytest };
@@ -229,12 +213,12 @@ function parseJUnit(xml, failures, rules = { error: "errored" }) {
     let advice = "";
     const decide = (fallback) => {
       if (seen) {
-        if (seen.every(([ran, raised]) => ran && raised))
+        if (seen.every(([ran, raised, loaded]) => ran && raised && loaded))
           return "failed";
-        advice = ADVICE.playwright;
+        advice = seen.some(([, , loaded]) => !loaded) ? ADVICE.preload : ADVICE.playwright;
         return "errored";
       }
-      const read = READERS.map((reader) => reader(entry, report)).find((o) => o !== undefined);
+      const read = READERS.map((reader) => reader(entry, report, rules)).find((o) => o !== undefined);
       if (typeof read === "object") {
         advice = read.advice;
         return "errored";
@@ -445,30 +429,31 @@ var PYTEST_TB = /(?<![\w-])--tb(?:=|\s+)\S+/g;
 function pytestCommand(template) {
   return runnersIn(template).some((r) => r.name === "pytest") ? template.replace(PYTEST_TB, "--tb=short") : template;
 }
-async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml"), again = false) {
+var PRELOAD = fileURLToPath(new URL("./preload.cjs", import.meta.url));
+var withPreload = (current, preload = PRELOAD) => existsSync(preload) ? [current, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" ") : current;
+async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml"), { again = false, classify = true } = {}) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
   await rm(junit, { force: true });
-  const scratch = await mkdtemp(join(tmpdir(), "tesna-run-"));
-  const reporter = join(scratch, "reporter.cjs");
-  const factsFile = join(scratch, "facts.json");
-  const preload = join(scratch, "unhandled.cjs");
-  await writeFile(reporter, REPORTER);
-  await writeFile(preload, PRELOAD);
+  const scratch = classify ? await mkdtemp(join(tmpdir(), "tesna-run-")) : undefined;
+  const env = { TESNA_JUNIT: junit, JEST_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit };
+  const factsFile = scratch && join(scratch, "facts.json");
   try {
-    await shell(testCommand(pytestCommand(again ? rerunCommand(template) : template), files, junit), dir, quiet, {
-      TESNA_JUNIT: junit,
-      JEST_JUNIT_OUTPUT_FILE: junit,
-      PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
-      PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
-      PW_TEST_REPORTER: reporter,
-      TESNA_PLAYWRIGHT_FACTS: factsFile,
-      TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
-      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" "),
-      PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ")
-    });
-    const facts = parseFacts(await readFile(factsFile, "utf8").catch(() => "{}"));
+    if (scratch) {
+      await writeFile(join(scratch, "reporter.cjs"), REPORTER);
+      Object.assign(env, {
+        PW_TEST_REPORTER: join(scratch, "reporter.cjs"),
+        TESNA_PLAYWRIGHT_FACTS: factsFile,
+        TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
+        PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ")
+      });
+      env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS);
+    }
+    await shell(testCommand(classify ? pytestCommand(again ? rerunCommand(template) : template) : template, files, junit), dir, quiet, env);
+    const facts = factsFile ? await readFile(factsFile, "utf8").then(parseFacts, () => {
+      return;
+    }) : undefined;
     for (const path of e2e ? [junit, e2e] : [junit]) {
       try {
         return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts));
@@ -476,7 +461,8 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
     }
     return new Map;
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (scratch)
+      await rm(scratch, { recursive: true, force: true });
   }
 }
 var once = (subject, plural, why) => `${subject} ran once and ${plural ? "were" : "was"} not run again to check ${plural ? "they are" : "it is"} stable: ${why}.`;
@@ -552,9 +538,9 @@ ${log}`;
       if (plan.files.length) {
         for (let i = 1;i <= RERUNS; i++) {
           opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
-          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, true));
+          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, { again: true }));
           const rerunFailures = new Map;
-          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, true));
+          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, { again: true }));
           reruns.afterFailures.push(rerunFailures);
         }
       }
@@ -695,7 +681,8 @@ function rulesFor(command, facts) {
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
-    facts
+    facts,
+    playwright: found.some((r) => r.name === "Playwright")
   };
 }
 function detectRunner(pkg) {
@@ -757,7 +744,7 @@ ${untracked}`.split(`
   if (files.length && cases.length) {
     const dir = await mkdtemp2(join2(tmpdir2(), "tesna-check-"));
     try {
-      results = await runTests(join2(root, sub), config.test, files, true, undefined, join2(dir, "junit.xml"));
+      results = await runTests(join2(root, sub), config.test, files, true, undefined, join2(dir, "junit.xml"), { classify: false });
     } finally {
       await rm2(dir, { recursive: true, force: true });
     }

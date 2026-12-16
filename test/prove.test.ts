@@ -3,8 +3,8 @@ import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { basename, dirname, join } from "node:path";
+import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures, withPreload } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -297,6 +297,67 @@ test("a run gives Playwright its reporter, a CommonJS file in a folder of its ow
     assert.equal(existsSync(seen.path), false);
     assert.equal(existsSync(join(seen.path, "..")), false);
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const ENV_PROBE = `import { writeFileSync } from "node:fs";\nconst e = process.env;\nwriteFileSync(process.argv[2], JSON.stringify({ options: e.NODE_OPTIONS ?? null, reporter: e.PW_TEST_REPORTER ?? null, facts: e.TESNA_PLAYWRIGHT_FACTS ?? null, notes: e.TESNA_PLAYWRIGHT_UNHANDLED ?? null, pytest: e.PYTEST_ADDOPTS ?? null }));\n`;
+
+test("the script Tesna loads into a run is a file that stays where the installed CLI is, after the run and its folder are gone, next to the user's own NODE_OPTIONS", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+  try {
+    await writeFile(join(dir, "probe.mjs"), ENV_PROBE);
+    await runTests(dir, "node probe.mjs seen.json", [], true);
+    const seen = JSON.parse(await readFile(join(dir, "seen.json"), "utf8"));
+    const [, own, path] = seen.options.match(/^(.*?) --require "(.*)"$/);
+    assert.equal(own, "--max-old-space-size=4096");
+    assert.equal(basename(path), "preload.cjs");
+    assert.equal(existsSync(path), true);
+    assert.equal(existsSync(dirname(seen.notes)), false);
+    assert.equal(await readFile(path, "utf8"), await readFile(new URL("../src/preload.cjs", import.meta.url), "utf8"));
+  } finally {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a script that is missing is never put into NODE_OPTIONS, because Node stops every process that cannot load it", () => {
+  assert.equal(withPreload(undefined, join(tmpdir(), "tesna-no-such-preload.cjs")), undefined);
+  assert.equal(withPreload("--max-old-space-size=4096", join(tmpdir(), "tesna-no-such-preload.cjs")), "--max-old-space-size=4096");
+  assert.match(withPreload("--max-old-space-size=4096")!, /^--max-old-space-size=4096 --require ".*preload\.cjs"$/);
+});
+
+test("the Stop hook's run changes nothing in the environment of the test command: no reporter, no script in NODE_OPTIONS, no pytest option", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+  try {
+    await writeFile(join(dir, "probe.mjs"), ENV_PROBE);
+    await runTests(dir, "node probe.mjs seen.json", [], true, undefined, undefined, { classify: false });
+    assert.deepEqual(JSON.parse(await readFile(join(dir, "seen.json"), "utf8")), { options: "--max-old-space-size=4096", reporter: null, facts: null, notes: null, pytest: null });
+  } finally {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a node:test test that starts a process with --unhandled-rejections=warn and expects exit 0 passes under a run, as it does without one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-nt-"));
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    await writeFile(
+      join(dir, "warn.test.mjs"),
+      `import assert from "node:assert/strict";\nimport { spawnSync } from "node:child_process";\nimport { test } from "node:test";\ntest("tes-1.warn exits 0", () => {\n  const r = spawnSync(process.execPath, ["--unhandled-rejections=warn", "-e", "Promise.reject(new Error('x')); setTimeout(() => {}, 50)"]);\n  assert.equal(r.status, 0);\n});\n`,
+    );
+    const results = await runTests(dir, "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", ["warn.test.mjs"], true, undefined, join(dir, "junit.xml"));
+    assert.equal(results.get("tes-1.warn exits 0"), "passed");
+  } finally {
+    if (context !== undefined) process.env.NODE_TEST_CONTEXT = context;
     await rm(dir, { recursive: true, force: true });
   }
 });

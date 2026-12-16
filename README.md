@@ -165,20 +165,41 @@ when it says the app did not answer (connection refused). Playwright and pytest 
 - **Playwright**: Tesna does not read the report's text to tell the test body from a hook. For its own runs it adds a
   small reporter through the `PW_TEST_REPORTER` environment variable, which Playwright runs next to the reporters you
   already use, and a small script through `NODE_OPTIONS` that notes every error no test code caught (a timer that
-  throws, a promise nobody awaited that rejects). Both write to a folder Tesna removes afterwards. A test is a failed
-  check only when all of these hold for every attempt: the script saw its worker start; every hook and fixture before
-  the body finished without an error; no hook or fixture anywhere in the test (an `afterEach`, an `afterAll`, a fixture's
-  teardown) was left unfinished; no error was thrown outside test code while the test ran; and every error that does not
-  belong to a hook or fixture has a stack or a location, or is the test timeout. That is an assertion, an action that
-  timed out, a plain `throw` or a `TypeError` in the test or in a helper, page object or callback it calls. Everything
-  else reads "didn't run before": an error in a `beforeEach`, `beforeAll` or fixture, an error with no value
-  (`throw undefined`, `Promise.reject()`), a hook that never finished, and a body that passed while an `afterEach`
-  failed. Reruns, `--retries` and several projects are covered; a test whose attempts fail in different places is never
-  a failed check. The `test:` command does not need to name `playwright test`: a script such as `npm run e2e -- {files}`
-  works, because the reporter and the script travel in the environment. Without them (a script that clears the
-  environment) a failing Playwright test reads "didn't run before" and one line says to run `playwright test` directly
-  as `test:` in `tesna.yaml`; it never reads as a failed check. What is not covered: a test that fails in the body with
-  no value, or exits the process, reads "didn't run before" although it did fail its check.
+  throws, a promise nobody awaited that rejects). Both write to a folder Tesna removes afterwards. The script only
+  watches: in a process that has an IPC channel (a Playwright worker, a `child_process.fork` child) it adds a monitor for
+  uncaught exceptions, which changes nothing about how they end, and a listener for unhandled rejections only once your
+  code or Playwright has added one of its own, so nothing is swallowed and no exit code changes. In every other process
+  it does nothing. A test in this repository starts Node under every `--unhandled-rejections` mode, with and without an
+  `unhandledRejection` and an `uncaughtException` handler, for a rejection with an error, a rejection with no value and
+  a throw in a timer, in a process and in a process that process started, and requires the same exit code, the same
+  stderr and the same handler calls with the same origin with the script loaded as without it. The script is a file
+  (`dist/preload.cjs`) that stays where the CLI is installed, and Tesna leaves `NODE_OPTIONS` alone when the file is
+  missing. A test is a failed check only when all of these hold for every attempt: the script was loaded in the worker
+  that ran it; every hook and fixture before the body finished without an error; no hook or fixture anywhere in the test
+  (an `afterEach`, an `afterAll`, a fixture's teardown) was left unfinished; no error was thrown outside test code while
+  the test ran; and every error that does not belong to a hook or fixture has a stack or a location, or is the test
+  timeout. That is an assertion, an action that timed out, a plain `throw` or a `TypeError` in the test or in a helper,
+  page object or callback it calls. A statement in the test body that fails before the assertion (a failing `test.step`,
+  a `TypeError`, a helper that raises) reads "failed check" like a failing assertion, because it is a failure in the
+  test's own code. Everything else reads "didn't run before": an error in a `beforeEach`, `beforeAll` or fixture, an
+  error with no value (`throw undefined`, `Promise.reject()`), a hook that never finished, and a body that passed while
+  an `afterEach` failed. Reruns, `--retries` and several projects are covered; a test whose attempts fail in different
+  places is never a failed check. The `test:` command does not need to name `playwright test`: a script such as
+  `npm run e2e -- {files}` works, because the reporter and the script travel in the environment. When the command sets
+  `NODE_OPTIONS` itself (`NODE_OPTIONS=--max-old-space-size=4096 npx playwright test`), Tesna's value is replaced, the
+  script is not loaded in the workers, and a failing test reads "didn't run before" with a line that names
+  `NODE_OPTIONS` and says to append to it: `NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=4096"`. When the command
+  clears the whole environment, the reporter is gone too: the test reads "didn't run before", and one line says to run
+  `playwright test` directly as `test:` in `tesna.yaml` when the command names `playwright test` or the reporter wrote
+  anything. It never reads as a failed check.
+  What is not covered: a test that fails in the body with no value, or exits the process, reads "didn't run before"
+  although it did fail its check. Every `prove` run, whatever the runner, gets the script in `NODE_OPTIONS`; a Node
+  process with an IPC channel sees one more `unhandledRejection` listener than without it (`process.listenerCount`
+  says so, and Node's warning for more than ten listeners appears at the tenth), and `process.removeAllListeners()`
+  with no argument removes the script's listeners too. A process that outlives the installed CLI (a daemon or a watch
+  server the test command started, still running after the CLI was upgraded or removed) cannot load the file when it
+  starts a child, and that child stops with `Cannot find module`. Runtimes that read `NODE_OPTIONS` but not
+  `--require` are not checked. The Stop hook's `check` does not use any of this: it runs your test command as written.
 
 Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
 `tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a whole-line

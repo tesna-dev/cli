@@ -11,7 +11,7 @@ const chain = (t) => {
 
 const noted = () => {
   try {
-    return readFileSync(process.env.TESNA_ORACLE_EVENTS, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    return readFileSync(process.env.TESNA_PLAYWRIGHT_UNHANDLED, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   } catch {
     return [];
   }
