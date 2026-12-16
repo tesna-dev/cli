@@ -195,11 +195,11 @@ when it says the app did not answer (connection refused). Playwright and pytest 
   What is not covered: a test that fails in the body with no value, or exits the process, reads "didn't run before"
   although it did fail its check. Every `prove` run, whatever the runner, gets the script in `NODE_OPTIONS`; a Node
   process with an IPC channel sees one more `unhandledRejection` listener than without it (`process.listenerCount`
-  says so, and Node's warning for more than ten listeners appears at the tenth), and `process.removeAllListeners()`
+  says so, and Node's warning for more than ten listeners appears when your code adds the tenth), and `process.removeAllListeners()`
   with no argument removes the script's listeners too. A process that outlives the installed CLI (a daemon or a watch
   server the test command started, still running after the CLI was upgraded or removed) cannot load the file when it
-  starts a child, and that child stops with `Cannot find module`. Runtimes that read `NODE_OPTIONS` but not
-  `--require` are not checked. The Stop hook's `check` does not use any of this: it runs your test command as written.
+  starts a child, and that child stops with `Cannot find module`. The matrix test ran on Node 22 and 24; other Node
+  versions and other runtimes that read `NODE_OPTIONS` are not checked. The Stop hook's `check` does not use any of this: it runs your test command as written.
 
 Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
 `tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a whole-line
