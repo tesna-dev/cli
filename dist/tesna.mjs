@@ -62,17 +62,23 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 // src/playwright-reporter.ts
-var REPORTER = `import { writeFileSync } from "node:fs";
+var REPORTER = `const { readFileSync, writeFileSync } = require("node:fs");
 
 const SEP = "\\u0001";
-const above = (node, type) => {
-  for (let s = node.parent; s; s = s.parent) if (s.type === type) return s.title;
-  return "";
-};
+const STEP = /^(?:Before Hooks|After Hooks|Worker Cleanup|(?:beforeEach|afterEach|beforeAll|afterAll) hook)$/;
 const within = (steps) => steps.flatMap((s) => [s, ...within(s.steps)]);
+const unit = (s) => s.category === "fixture" || (s.category === "hook" && STEP.test(s.title));
+const TIMEOUT = /^(?:\\x1b\\[\\d+m)*Test timeout of \\d+ms exceeded\\.(?:\\x1b\\[\\d+m)*$/;
+const noted = () => {
+  try {
+    return readFileSync(process.env.TESNA_PLAYWRIGHT_UNHANDLED, "utf8").split("\\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+};
 const same = (a, b) => a.message === b.message && a.stack === b.stack;
 
-export default class TesnaReporter {
+class TesnaReporter {
   constructor() {
     this.seen = {};
   }
@@ -80,18 +86,48 @@ export default class TesnaReporter {
     return false;
   }
   onTestEnd(test, result) {
-    const hooks = result.steps.filter((s) => s.category === "hook");
-    const owned = within(hooks).flatMap((s) => (s.error ? [s.error] : []));
-    const before = hooks.find((h) => h.title === "Before Hooks");
-    const ran = !!before && before.duration >= 0 && !within([before]).some((s) => s.error);
-    const body = result.errors.some((e) => !owned.some((o) => same(o, e)));
-    const key = [above(test, "project"), above(test, "file"), test.titlePath().slice(3).join(" \\u203A ")].join(SEP);
-    (this.seen[key] ??= []).push([ran, body]);
+    const units = within(result.steps).filter(unit);
+    const owned = within(units).flatMap((s) => (s.error ? [s.error] : []));
+    const before = result.steps.find((s) => s.category === "hook" && s.title === "Before Hooks");
+    const ran = !!before && !within([before]).some((s) => s.error) && within(units).every((s) => s.duration >= 0);
+    const errors = result.errors.filter((e) => !owned.some((o) => same(o, e)));
+    const notes = noted().filter((e) => e.w === result.workerIndex);
+    const start = result.startTime.getTime();
+    const up = notes.some((e) => e.up);
+    const stray = notes.some((e) => !e.up && e.t >= start);
+    const raised = up && !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
+    const path = test.titlePath();
+    const key = [path[1], path[2], path.slice(3).join(" \\u203A ")].join(SEP);
+    (this.seen[key] ??= []).push([ran, raised]);
   }
   onEnd() {
     if (process.env.TESNA_PLAYWRIGHT_FACTS) writeFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, JSON.stringify(this.seen));
   }
 }
+
+module.exports = TesnaReporter;
+`;
+var PRELOAD = `const { appendFileSync } = require("node:fs");
+
+const file = process.env.TESNA_PLAYWRIGHT_UNHANDLED;
+const note = (more) => {
+  const w = process.env.TEST_WORKER_INDEX;
+  if (!file || w === undefined) return;
+  try {
+    appendFileSync(file, JSON.stringify({ w: Number(w), t: Date.now(), ...more }) + "\\n");
+  } catch {}
+};
+process.on("uncaughtExceptionMonitor", () => note({}));
+process.on("unhandledRejection", (reason) => {
+  note({});
+  if (process.listenerCount("unhandledRejection") === 1) throw reason;
+});
+const timer = setInterval(() => {
+  if (process.env.TEST_WORKER_INDEX === undefined) return;
+  note({ up: true });
+  clearInterval(timer);
+}, 10);
+timer.unref();
 `;
 
 // src/prove.ts
@@ -133,10 +169,12 @@ function failureText(body) {
 }
 var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
-var UNSEEN = {
-  playwright: "Tesna could not see whether the body of this test ran, so it does not count this as a failed check. Run `playwright test` directly as `test:` in tesna.yaml so Tesna can see it.",
-  pytest: "Tesna could not read where this failure started, so it does not count this as a failed check. Tesna reads pytest's short traceback, which a plugin or a pytest option may have changed."
+var ADVICE = {
+  blind: "Tesna could not see inside this Playwright run, so it cannot say the test failed at its check. Run `playwright test` directly as `test:` in tesna.yaml.",
+  playwright: "Tesna counts a Playwright failure as a failed check only when the error comes from the test itself and every hook and fixture around it finished. Make the test fail at an assertion on the base commit.",
+  pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml."
 };
+var ADVICE_MARK = "\x01";
 var SEP = "\x01";
 function parseFacts(text) {
   const facts = new Map;
@@ -150,28 +188,31 @@ function parseFacts(text) {
 }
 var PLAYWRIGHT_HEADER = /^(?:\[[^\]]*\] › )*.+?:\d+:\d+ › /;
 var playwrightReader = ({ inner }) => PLAYWRIGHT_HEADER.test(inner.trim().split(`
-`)[0]) ? { advice: UNSEEN.playwright } : undefined;
+`)[0]) ? { advice: ADVICE.blind } : undefined;
 var IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
 var SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
 var FIRST_ENTRY = /^\s*\S[^\n]*?:\d+: in (\S+)/;
-var pytestReader = ({ tag, type, message, inner, name }) => {
-  if (tag !== "failure" || type !== "")
+var pytestReader = ({ tag, type, message, inner, name }, report) => {
+  if (!report.pytest || tag !== "failure" || type !== "")
     return;
   if (IMPORT.test(message.trim()) || SYNTAX.test(message))
     return "errored";
   const starts = inner.match(FIRST_ENTRY)?.[1];
   if (starts === undefined)
-    return { advice: UNSEEN.pytest };
+    return { advice: ADVICE.pytest };
   return starts === name.replace(/\[[\s\S]*$/, "") ? "failed" : "errored";
 };
+var READERS = [playwrightReader, pytestReader];
+var PYTEST_WRAPPER = /<testsuites\b[^>]*\sname="pytest tests"/;
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
   return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`), inner: unescapeXml((m[2] ?? "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")) } : undefined;
 }
 function parseJUnit(xml, failures, rules = { error: "errored" }) {
   const results = new Map;
+  const wrapped = PYTEST_WRAPPER.test(xml);
   const attr = (tag, name) => unescapeXml(tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined) ?? "");
-  const suites = [...xml.matchAll(/<testsuite\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)].map((s) => ({ at: s.index, host: attr(s[1], "hostname") }));
+  const suites = [...xml.matchAll(/<testsuite\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)].map((s) => ({ at: s.index, host: attr(s[1], "hostname"), pytest: wrapped || attr(s[1], "name") === "pytest" }));
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
@@ -180,23 +221,28 @@ function parseJUnit(xml, failures, rules = { error: "errored" }) {
     const error = element(body, "error");
     const found = failure ?? error;
     const entry = found && { tag: failure ? "failure" : "error", type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner, name };
-    const host = suites.findLast((s) => s.at < m.index)?.host ?? "";
+    const suite = suites.findLast((s) => s.at < m.index);
+    const host = suite?.host ?? "";
+    const report = { pytest: suite?.pytest ?? wrapped };
     const reported = attr(m[1], "name");
     const seen = rules.facts && (rules.facts.get([host, attr(m[1], "classname"), reported].join(SEP)) ?? (host && reported.startsWith(`[${host}] `) ? rules.facts.get([host, attr(m[1], "classname"), reported.slice(host.length + 3)].join(SEP)) : undefined));
     let advice = "";
     const decide = (fallback) => {
-      if (seen)
-        return seen.every(([ran, raised]) => ran && raised) ? "failed" : "errored";
-      const read = rules.readers?.map((reader) => reader(entry)).find((o) => o !== undefined);
+      if (seen) {
+        if (seen.every(([ran, raised]) => ran && raised))
+          return "failed";
+        advice = ADVICE.playwright;
+        return "errored";
+      }
+      const read = READERS.map((reader) => reader(entry, report)).find((o) => o !== undefined);
       if (typeof read === "object") {
         advice = read.advice;
         return "errored";
       }
       return read ?? fallback;
     };
-    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : decide("failed") : error ? UNREACHABLE.test(error.text) ? "errored" : decide(rules.error) : /<skipped\b/.test(body) ? "skipped" : "passed";
-    const message = failures && (outcome === "failed" || outcome === "errored") ? [failureText(body), advice].filter(Boolean).join(`
-`) : "";
+    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : decide("failed") : error ? UNREACHABLE.test(error.text) ? "errored" : decide(report.pytest ? "errored" : rules.error) : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && (outcome === "failed" || outcome === "errored") ? advice ? `${failureText(body)}${ADVICE_MARK}${advice}` : failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
         continue;
@@ -238,7 +284,11 @@ function judge(cases, before, after) {
 }
 var RERUNS = 2;
 var worst = (runs) => runs.reduce((a, o) => o === "missing" ? a : worse(a, o), undefined) ?? "missing";
-var failureFor = (v, from) => v.test_key && from.get(v.test_key) || from.get(v.title.trim()) || [...from].find(([name]) => v.test_key && mentions(name, v.test_key))?.[1];
+var failureFor = (v, from) => {
+  const raw = v.test_key && from.get(v.test_key) || from.get(v.title.trim()) || [...from].find(([name]) => v.test_key && mentions(name, v.test_key))?.[1];
+  const [text, advice] = raw?.split(ADVICE_MARK) ?? [];
+  return { text, advice };
+};
 var rerunSilent = (v) => {
   if (v.verdict !== "flaky" || !v.runs)
     return false;
@@ -249,7 +299,7 @@ var rerunSilent = (v) => {
 function flakyMessage(v, runs, reruns) {
   const failed = reruns.after.findIndex((m) => ["failed", "errored"].includes(find(m, v) ?? ""));
   if (failed >= 0) {
-    const text = reruns.afterFailures?.[failed] && failureFor(v, reruns.afterFailures[failed]);
+    const text = reruns.afterFailures?.[failed] && failureFor(v, reruns.afterFailures[failed]).text;
     return `Run ${failed + 2} of ${RERUNS + 1} with your change failed${text ? `:
 ${text}` : "."}`;
   }
@@ -280,9 +330,10 @@ function withFailures(verdicts, failures, baseFailures = new Map) {
     const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
     if (v.verdict !== "fails" && !erroredBefore)
       return v;
-    const text = failureFor(v, erroredBefore ? baseFailures : failures);
+    const { text, advice } = failureFor(v, erroredBefore ? baseFailures : failures);
     if (erroredBefore)
-      return { ...v, message: `Without your change the test errored before it could check anything${text ? `:
+      return { ...v, ...advice ? { advice } : {}, message: advice ? `Without your change the test failed${text ? `:
+${text}` : "."}` : `Without your change the test errored before it could check anything${text ? `:
 ${text}` : "."}` };
     return text ? { ...v, message: text } : v;
   });
@@ -400,9 +451,11 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
     await rm(e2e, { force: true });
   await rm(junit, { force: true });
   const scratch = await mkdtemp(join(tmpdir(), "tesna-run-"));
-  const reporter = join(scratch, "reporter.mjs");
+  const reporter = join(scratch, "reporter.cjs");
   const factsFile = join(scratch, "facts.json");
+  const preload = join(scratch, "unhandled.cjs");
   await writeFile(reporter, REPORTER);
+  await writeFile(preload, PRELOAD);
   try {
     await shell(testCommand(pytestCommand(again ? rerunCommand(template) : template), files, junit), dir, quiet, {
       TESNA_JUNIT: junit,
@@ -411,7 +464,9 @@ async function runTests(dir, template, files, quiet, failures, junit = join(dir,
       PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit,
       PW_TEST_REPORTER: reporter,
       TESNA_PLAYWRIGHT_FACTS: factsFile,
-      ...runnersIn(template).some((r) => r.name === "pytest") ? { PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ") } : {}
+      TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" "),
+      PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ")
     });
     const facts = parseFacts(await readFile(factsFile, "utf8").catch(() => "{}"));
     for (const path of e2e ? [junit, e2e] : [junit]) {
@@ -596,6 +651,7 @@ function summaryMarkdown(r) {
     ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
     ...t.assumed ? [assumedNote(t, "`"), ""] : [],
+    ...r.verdicts.some((v) => v.advice) ? ["#### What to do", "", ...r.verdicts.filter((v) => v.advice).map((v) => `- ${cell(v.title)}: ${cell(v.advice)}`), ""] : [],
     ...r.notes?.length ? [...r.notes, ""] : [],
     ...r.flags?.length ? [`#### ${flagsTitle(r.flags)}`, "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : [],
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
@@ -621,7 +677,7 @@ var RUNNERS = [
     node: 24
   },
   { word: "cypress", name: "Cypress" },
-  { word: "pytest", name: "pytest", errorIsNoRun: true, reader: pytestReader },
+  { word: "pytest", name: "pytest", errorIsNoRun: true },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true }
 ];
@@ -639,7 +695,6 @@ function rulesFor(command, facts) {
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
-    readers: [playwrightReader, ...found.flatMap((r) => r.reader ? [r.reader] : [])],
     facts
   };
 }
@@ -1210,7 +1265,7 @@ var WORDS = {
   not_run: "didn't run",
   not_automated: "not automated"
 };
-var ADVICE = {
+var ADVICE2 = {
   proves_nothing: "make it fail first, or have a person mark it as a guard",
   fails: "fix the code, not the test case",
   no_baseline: "it must run on the base commit and fail there: the file may crash, or the app may not start",
@@ -1259,6 +1314,17 @@ function progress(stream, live = true) {
 }
 var NOT_PROVEN = "   not proven";
 var clip = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s;
+function wrap(text, width) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width)
+      lines.push(line), line = word;
+    else
+      line = line ? `${line} ${word}` : word;
+  }
+  return line ? [...lines, line] : lines;
+}
 function renderReport(r, { color, width }) {
   const paint = (s, code) => color ? `\x1B[${code}m${s}\x1B[0m` : s;
   const t = tally(r.verdicts);
@@ -1283,6 +1349,8 @@ function renderReport(r, { color, width }) {
       for (const line of (v.message ?? "").split(`
 `).filter(Boolean))
         lines.push(paint(`      ${clip(line, width - 6)}`, 2));
+      for (const line of wrap(v.advice ?? "", width - 6))
+        lines.push(paint(`      ${line}`, 2));
     }
   }
   if (r.flags?.length) {
@@ -1299,7 +1367,7 @@ function renderReport(r, { color, width }) {
     lines.push("", ...r.notes);
   if (t.problems.length) {
     const silent = r.verdicts.filter(rerunSilent).length;
-    const advice = (p) => p.kind === "flaky" && silent ? [...p.count > silent ? [`  ${p.count - silent} flaky: ${ADVICE.flaky}`] : [], `  ${silent} gave no result when run again: ${SILENT_ADVICE}`] : [`  ${p.text}: ${ADVICE[p.kind]}`];
+    const advice = (p) => p.kind === "flaky" && silent ? [...p.count > silent ? [`  ${p.count - silent} flaky: ${ADVICE2.flaky}`] : [], `  ${silent} gave no result when run again: ${SILENT_ADVICE}`] : [`  ${p.text}: ${ADVICE2[p.kind]}`];
     lines.push("", "Next:", ...t.problems.flatMap(advice));
   }
   return lines.join(`

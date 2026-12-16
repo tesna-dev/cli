@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2" time="0.022" timestamp="2026-12-15T17:16:45.089035+01:00" hostname=""><testcase classname="test_assertion" name="test_tes_1_d_assertion" time="0.000"><failure message="assert 1 == 2&#10; +  where 1 = one()">test_assertion.py:3: in test_tes_1_d_assertion
-    assert one() == 2
-E   assert 1 == 2
-E    +  where 1 = one()</failure></testcase><testcase classname="test_assertion" name="test_tes_1_e_passes" time="0.000" /></testsuite></testsuites>

@@ -66,6 +66,16 @@ const NOT_PROVEN = "   not proven";
 
 const clip = (s: string, width: number) => (s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s);
 
+export function wrap(text: string, width: number) {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width) (lines.push(line), (line = word));
+    else line = line ? `${line} ${word}` : word;
+  }
+  return line ? [...lines, line] : lines;
+}
+
 export function renderReport(r: Result, { color, width }: { color: boolean; width: number }) {
   const paint = (s: string, code: number) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
   const t = tally(r.verdicts);
@@ -87,6 +97,7 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
       const [glyph, code] = STYLE[v.verdict];
       lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome(v)}${tail(v)}` : ""}`.trimEnd());
       for (const line of (v.message ?? "").split("\n").filter(Boolean)) lines.push(paint(`      ${clip(line, width - 6)}`, 2));
+      for (const line of wrap(v.advice ?? "", width - 6)) lines.push(paint(`      ${line}`, 2));
     }
   }
   if (r.flags?.length) {

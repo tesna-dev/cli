@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.058" timestamp="2026-12-15T17:16:44.408483+01:00" hostname=""><testcase classname="" name="test_missing_name" time="0.000"><error message="collection failure">test_missing_name.py:1: in &lt;module&gt;
-    undefined_at_import
-E   NameError: name 'undefined_at_import' is not defined</error></testcase></testsuite></testsuites>

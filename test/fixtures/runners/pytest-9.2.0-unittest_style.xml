@@ -1,3 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.022" timestamp="2026-12-15T17:16:45.475122+01:00" hostname=""><testcase classname="test_unittest_style.Tes" name="test_tes_1_k_assert_equal" time="0.000"><failure message="AssertionError: 1 != 2">test_unittest_style.py:4: in test_tes_1_k_assert_equal
-    self.assertEqual(1, 2)
-E   AssertionError: 1 != 2</failure></testcase></testsuite></testsuites>

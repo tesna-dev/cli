@@ -151,29 +151,34 @@ a failed check, whatever library raised it. With e2e, a step its model could not
 `MODEL_REFUSED` and the like) counts as "didn't run before". Other runners report a thrown error as a failure, except
 when it says the app did not answer (connection refused). Playwright and pytest write more detail, and `prove` uses it:
 
-- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. For its own
-  runs Tesna asks pytest for the short traceback style (`--tb=short`, added to `PYTEST_ADDOPTS` and put in place of any
-  `--tb` in your command), then reads where the traceback starts. A failure whose traceback starts in the test function
-  is a failed check, so a `KeyError`, a failed subprocess, bad JSON, a domain error, another exception under
-  `pytest.raises`, or an error in a helper the test calls counts. A failure whose traceback starts anywhere else (a
+- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. Tesna reads
+  any report that pytest wrote as pytest's, whatever the test command is called (`pytest`, `python -m pytest`,
+  `make test`, `tox`, a shell script), and for every run it adds `--tb=short` to `PYTEST_ADDOPTS` (and puts it in place of
+  any `--tb` in a command that names pytest), then reads where the traceback starts. A failure whose traceback starts in
+  the test function is a failed check: a `KeyError`, a failed subprocess, bad JSON, a domain error, another exception
+  under `pytest.raises`, or an error in a helper the test calls. A failure whose traceback starts anywhere else (a
   `unittest` `setUp`, `tearDown`, `asyncSetUp`, `asyncTearDown` or an `addCleanup` callback) reads "didn't run before",
   even when the test body passed. An import that cannot resolve inside the test (`ImportError`,
-  `ModuleNotFoundError`) and a `SyntaxError` stay "didn't run before". When Tesna cannot read where a failure started (a
-  plugin or an option changed the traceback), the failure reads "didn't run before" and says so.
-- **Playwright** (1.58.2 and 1.66.0, run for real): Tesna does not read the report's text to tell the test body from a
-  hook. For its own runs it adds a small reporter through the `PW_TEST_REPORTER` environment variable, which Playwright
-  runs next to the reporters you already use. It writes a temporary file in a folder Tesna removes afterwards.
-  The reporter records, for each test, whether the hooks and fixtures before the body finished without an error and
-  whether an error came from outside the hooks and fixtures. A test is a failed check only when the body ran and an
-  error came from the body: an assertion, a timeout, a plain `throw`, a `TypeError`, whatever library raised it, in
-  the test or in a helper, page object or callback it calls, wherever that code is written. An error in a `beforeEach`,
-  `beforeAll` or fixture reads "didn't run before", and so does a failure that only comes from an `afterEach`,
-  `afterAll` or a fixture's teardown after a body that passed. Reruns, `--retries` and several projects are covered; a
-  test whose attempts fail in different places is never a failed check. The `test:` command does not need to name
-  `playwright test`: a script such as `npm run e2e -- {files}` works, because the reporter travels in the
-  environment. Without the facts (a Playwright that does not honour `PW_TEST_REPORTER`, or a script that clears the
-  environment) a failing Playwright test reads "didn't run before" and one line says to run `playwright test`
-  directly as `test:` in `tesna.yaml`; it never reads as a failed check.
+  `ModuleNotFoundError`) and a `SyntaxError` stay "didn't run before". When the option does not reach pytest (a script
+  that clears `PYTEST_ADDOPTS`, or a plugin that changes the traceback), Tesna cannot read where a failure started: the
+  row reads "didn't run before", says the test failed, and asks for `--tb=short` in the `test:` command.
+- **Playwright**: Tesna does not read the report's text to tell the test body from a hook. For its own runs it adds a
+  small reporter through the `PW_TEST_REPORTER` environment variable, which Playwright runs next to the reporters you
+  already use, and a small script through `NODE_OPTIONS` that notes every error no test code caught (a timer that
+  throws, a promise nobody awaited that rejects). Both write to a folder Tesna removes afterwards. A test is a failed
+  check only when all of these hold for every attempt: the script saw its worker start; every hook and fixture before
+  the body finished without an error; no hook or fixture anywhere in the test (an `afterEach`, an `afterAll`, a fixture's
+  teardown) was left unfinished; no error was thrown outside test code while the test ran; and every error that does not
+  belong to a hook or fixture has a stack or a location, or is the test timeout. That is an assertion, an action that
+  timed out, a plain `throw` or a `TypeError` in the test or in a helper, page object or callback it calls. Everything
+  else reads "didn't run before": an error in a `beforeEach`, `beforeAll` or fixture, an error with no value
+  (`throw undefined`, `Promise.reject()`), a hook that never finished, and a body that passed while an `afterEach`
+  failed. Reruns, `--retries` and several projects are covered; a test whose attempts fail in different places is never
+  a failed check. The `test:` command does not need to name `playwright test`: a script such as `npm run e2e -- {files}`
+  works, because the reporter and the script travel in the environment. Without them (a script that clears the
+  environment) a failing Playwright test reads "didn't run before" and one line says to run `playwright test` directly
+  as `test:` in `tesna.yaml`; it never reads as a failed check. What is not covered: a test that fails in the body with
+  no value, or exits the process, reads "didn't run before" although it did fail its check.
 
 Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
 `tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a whole-line

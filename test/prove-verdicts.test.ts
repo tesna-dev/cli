@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -9,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { EXIT, run } from "../src/cli.ts";
 import { statusDescription } from "../src/github.ts";
-import { type Case, type Facts, isOk, judge, type Kind, type Outcome, parseFacts, parseJUnit, RERUNS, rulesFor, settle, summaryMarkdown, type Verdict, withFailures } from "../src/prove.ts";
+import { type Case, type Facts, isOk, judge, type Kind, type Outcome, parseJUnit, RERUNS, rulesFor, settle, summaryMarkdown, type Verdict, withFailures } from "../src/prove.ts";
 import { renderReport } from "../src/report.ts";
 
 for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
@@ -33,24 +32,12 @@ const RUNNERS: Runner[] = [
 
 const SEP = "\u0001";
 
-function real(file: string, name: string) {
-  const xml = readFileSync(new URL(`./fixtures/runners/${file}.xml`, import.meta.url), "utf8");
-  const m = xml.match(new RegExp(`<testcase\\b[^>]*\\sname="(?:[^"]* › )?${name}"[^>]*>([\\s\\S]*?)</testcase>`));
-  if (!m) throw new Error(`${name} is not in ${file}`);
-  return m[1].replace(/<system-out>[\s\S]*?<\/system-out>\s*/, "");
-}
-
-function facts(file: string, name: string) {
-  const all = parseFacts(readFileSync(new URL(`./fixtures/runners/${file}.facts.json`, import.meta.url), "utf8"));
-  const found = [...all].find(([key]) => key.split(SEP).at(-1)!.endsWith(name));
-  if (!found) throw new Error(`${name} is not in the facts of ${file}`);
-  return found[1];
-}
+const PW = (text: string, detail = "") => `<failure message="pay.spec.ts:3:5 pays with a card" type="FAILURE">pay.spec.ts:3:5 › pays with a card\n\n Error: ${text}\n${detail}</failure>`;
 
 const E2E_VERDICTS = ["ASSERTION_FAILED", "LOCATOR_NOT_FOUND", "LOCATOR_AMBIGUOUS", "ACTION_FAILED", "AUTHENTICATION_FAILED"];
 const E2E_BLOCKED = ["ASSERTION_INCONCLUSIVE", "STEP_NO_CONCLUSION", "MODEL_OUTPUT_INVALID", "MODEL_REFUSED", "CONTEXT_OVERFLOW", "STEP_BUDGET_EXHAUSTED", "STEP_TIMEOUT", "AUTOMATION_UNSUPPORTED", "APP_NOT_OPEN"];
 
-type Report = { said: string; body: string; checked: (r: Runner) => boolean; shows: "passed" | "skipped" | "failed or errored"; by?: (r: Runner) => boolean; facts?: [boolean, boolean][]; fn?: string };
+type Report = { said: string; body: string; checked: (r: Runner) => boolean; shows: "passed" | "skipped" | "failed or errored"; by?: (r: Runner) => boolean; facts?: [boolean, boolean][]; fn?: string; suite?: string };
 
 const REPORTS: Report[] = [
   { said: "passed", body: "", checked: () => false, shows: "passed" },
@@ -59,69 +46,35 @@ const REPORTS: Report[] = [
   { said: "failed an assertion about a refused connection", body: `<failure message="expected '' to contain 'Could not connect to the server'" type="AssertionError">expected '' to contain 'Could not connect to the server'</failure>`, checked: () => true, shows: "failed or errored" },
   {
     said: "failed a check in a test named after a refused connection",
-    body: real("playwright-1.58.2-assertion", "tes-1.d assertion").replaceAll("tes-1.d assertion", "shows a banner when the connection refused"),
-    facts: facts("playwright-1.58.2-assertion", "tes-1.d assertion"),
+    body: PW("expect(received).toBe(expected)", "Expected: 1\n Received: 2"),
+    facts: [[true, true]],
     checked: () => true,
     shows: "failed or errored",
     by: (r) => !r.e2e,
   },
   { said: "threw an error", body: `<error message="o.missing is not a function" type="TypeError"/>`, checked: (r) => Boolean(r.unknown), shows: "failed or errored" },
-  ...[
-    ["1.66.0", "missing_export", "tes-1.c missing export", "threw a TypeError in the test body", true],
-    ["1.66.0", "body", "tes-1.b1 click timeout", "timed out on a click in the test body", true],
-    ["1.66.0", "body", "tes-1.b14 expect split over two lines", "failed an expect that Prettier split over lines in the test body", true],
-    ["1.66.0", "other_file", "tes-1.o2 assertion in a helper in another file", "failed an expect in a helper in another file", true],
-    ["1.66.0", "hooks", "tes-1.h3 beforeEach expect", "failed an expect in a beforeEach hook", false],
-    ["1.66.0", "hooks", "tes-1.f4 fixture test timeout", "ran out of time setting up a fixture", false],
-    ["1.66.0", "hooks", "tes-1.c1 beforeEach and afterEach both fail", "failed in a beforeEach above the test and in an afterEach below it", false],
-    ["1.66.0", "hooks", "tes-1.c3 body fails and afterEach fails", "failed in the body and in an afterEach", true],
-    ["1.66.0", "below", "tes-1.d2 body passes and afterEach below fails", "passed the body and failed in an afterEach written below the test", false],
-    ["1.66.0", "other_file", "tes-1.o1 assertion in a fixture in another file", "failed an expect in a fixture in another file", false],
-    ["1.66.0", "other_file", "tes-1.o5 teardown throw in a fixture in another file", "passed the body and failed tearing a fixture down", false],
-    ["1.66.0", "retries_default", "tes-1.r3 hook fails first and body fails later", "failed in a beforeEach on one attempt and in the body on the others", false],
-    ["1.58.2", "hook", "tes-1.g hook crash", "threw in a hook", false],
-    ["1.58.2", "assertion", "tes-1.d assertion", "failed an expect", true],
-    ["1.58.2", "body", "tes-1.b4 test timeout", "ran out of test time in the test body", true],
-    ["1.58.2", "body", "tes-1.b9 plain throw", "threw a plain Error in the test body", true],
-    ["1.58.2", "other_file", "tes-1.o8 named callback above the test", "failed an expect in a named callback defined above the test", true],
-    ["1.58.2", "hooks", "tes-1.h7 beforeAll click timeout", "timed out on a click in a beforeAll hook", false],
-    ["1.58.2", "hooks", "tes-1.c4 body passes and afterEach fails", "passed the body and failed in an afterEach", false],
-    ["1.58.2", "below", "tes-1.d1 beforeEach below the test, top level", "failed in a beforeEach written below the test", false],
-    ["1.58.2", "below", "tes-1.d3 hoisted fixture function below the test", "failed an expect in a hoisted fixture function written below the test", false],
-    ["1.58.2", "hook_below", "tes-1.h9 beforeEach test timeout declared below the test", "ran out of time in a beforeEach hook written below the test", false],
-    ["1.58.2", "misc", "tes-1.x1 body fails and fixture teardown fails", "failed in the body and tearing a fixture down", true],
-    ["1.58.2", "misc", "tes-1.x3 body passes and fixture teardown fails", "passed the body and failed tearing a fixture down", false],
-    ["1.58.2", "misc", "tes-1.k1 beforeEach exits the worker", "lost the worker in a beforeEach", false],
-  ].map(([version, file, name, said, check]): Report => ({
-    said: `${said} (Playwright ${version}, real run)`,
-    body: real(`playwright-${version}-${file}`, name as string),
-    facts: facts(`playwright-${version}-${file}`, name as string),
-    checked: () => Boolean(check),
-    shows: "failed or errored",
-    by: (r) => Boolean(r.playwright),
-  })),
-  ...[
-    ["1.66.0", "body", "tes-1.b1 click timeout", "failed in the test body"],
-  ].map(([version, file, name, said]): Report => ({ said: `${said}, with no facts from Playwright (${version}, real run)`, body: real(`playwright-${version}-${file}`, name as string), checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.playwright) })),
-  ...[
-    ["errored in a fixture", "phases", "test_tes_1_p1_fixture_error", false],
-    ["raised in a unittest setUp", "phases", "test_tes_1_p5_unittest_setup", false],
-    ["raised in a unittest tearDown", "unit", "test_tes_1_u1_unittest_teardown", false],
-    ["raised in an addCleanup callback after a body that passed", "unit", "test_tes_1_u13_body_passes_cleanup_raises", false],
-    ["failed with an ImportError inside the test", "import_in_body", "test_tes_1_h_import_in_body", false],
-    ["failed with a SyntaxError inside the test", "body", "test_tes_1_b9_syntax_error_in_body", false],
-    ["failed with a KeyError", "body", "test_tes_1_b1_key_error", true],
-    ["failed with another exception under pytest.raises", "body", "test_tes_1_b5_raises_other_exception", true],
-    ["failed an assert", "assertion", "test_tes_1_d_assertion", true],
-    ["called pytest.fail", "body", "test_tes_1_b15_pytest_fail", true],
-    ["raised in a helper the test calls", "body", "test_tes_1_b14_helper", true],
-    ["failed in a unittest test method", "unit", "test_tes_1_u3_unittest_body_key_error", true],
-    ["failed in a unittest test method whose cleanup callback also raised", "unit", "test_tes_1_u7_body_fails_and_cleanup_fails", true],
-  ].map(([said, file, name, check]): Report => ({ said: `${said} (pytest 9.2.0, real run)`, body: real(`pytest-9.2.0-${file}`, name as string), fn: name as string, checked: (r) => Boolean(check) || !r.pytest, shows: "failed or errored", by: (r) => Boolean(r.pytest) })),
-  ...[
-    ["unit-tb_long", "test_tes_1_u3_unittest_body_key_error", "failed in a unittest test method, with the traceback style the user chose"],
-    ["unit-tb_no", "test_tes_1_u1_unittest_teardown", "raised in a unittest tearDown, with no traceback"],
-  ].map(([file, name, said]): Report => ({ said: `${said} (pytest 9.2.0, real run)`, body: real(`pytest-9.2.0-${file}`, name), fn: name, checked: (r) => !r.pytest, shows: "failed or errored", by: (r) => Boolean(r.pytest) })),
+  ...(
+    [
+      ["failed in the test body", [[true, true]], true],
+      ["failed in a hook or fixture before the body", [[false, false]], false],
+      ["failed in a hook or fixture before the body and something else raised too", [[false, true]], false],
+      ["passed the body and failed in a hook or fixture after it", [[true, false]], false],
+      ["failed the body on one attempt and in a hook on another", [[true, true], [false, true]], false],
+      ["failed in the body on every attempt", [[true, true], [true, true]], true],
+    ] as [string, [boolean, boolean][], boolean][]
+  ).map(([said, facts, check]): Report => ({ said: `${said} (Playwright)`, body: PW("page.click: Timeout 300ms exceeded."), facts, checked: () => check, shows: "failed or errored", by: (r) => Boolean(r.playwright) })),
+  { said: "failed in the test body, with no facts from Playwright", body: PW("page.click: Timeout 300ms exceeded."), checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.playwright) },
+  ...(
+    [
+      ["raised in the test", `tests/test_pay.py:5: in FN\n    raise KeyError("x")\nE   KeyError: 'x'`, true],
+      ["raised in a helper the test calls", `tests/test_pay.py:5: in FN\n    helper()\ntests/test_pay.py:2: in helper\n    raise KeyError("x")\nE   KeyError: 'x'`, true],
+      ["raised in a unittest setUp", `tests/test_pay.py:3: in setUp\n    raise KeyError("x")\nE   KeyError: 'x'`, false],
+      ["raised in a fixture", `tests/conftest.py:3: in fx\n    raise KeyError("x")\nE   KeyError: 'x'`, false],
+    ] as [string, string, boolean][]
+  ).map(([said, text, check]): Report => ({ said: `${said} (pytest, short traceback)`, suite: "pytest", body: `<failure message="KeyError: 'x'">${text}</failure>`, fn: "FN", checked: () => check, shows: "failed or errored", by: (r) => Boolean(r.pytest) })),
+  { said: "failed with an ImportError inside the test (pytest)", body: `<failure message="ImportError: no module named x">tests/test_pay.py:5: in FN\n    import x\nE   ImportError: no module named x</failure>`, fn: "FN", suite: "pytest", checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.pytest) },
+  { said: "failed in a test that pytest wrote with another traceback style", body: `<failure message="KeyError: 'x'">def FN():\n>       raise KeyError("x")\nE       KeyError: 'x'\n\ntests/test_pay.py:5: KeyError</failure>`, fn: "FN", suite: "pytest", checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.pytest) },
+  { said: "errored in a pytest fixture", suite: "pytest", body: `<error message="failed on setup with &quot;KeyError: 'x'&quot;">tests/conftest.py:3: in fx\n    raise KeyError("x")\nE   KeyError: 'x'</error>`, checked: () => false, shows: "failed or errored", by: (r) => Boolean(r.pytest) },
   { said: "errored because the app did not answer", body: `<error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/>`, checked: () => false, shows: "failed or errored" },
   {
     said: "failed with <failure type=\"FAILURE\"> saying net::ERR_CONNECTION_REFUSED",
@@ -179,7 +132,7 @@ function verdictCounterexamples() {
         const suites = runs.map((r, i) => {
           const name = key.name(TARGETS[i], Boolean(runner.pytest));
           if (r.facts) seen.set([TARGETS[i], "pay.spec.ts", name].join(SEP), r.facts);
-          return `<testsuite name="pay" hostname="${TARGETS[i]}">${testcase(name, r.fn ? r.body.replaceAll(r.fn, name.replace(/\[[\s\S]*$/, "")) : r.body)}</testsuite>`;
+          return `<testsuite name="${r.suite ?? "pay"}" hostname="${TARGETS[i]}">${testcase(name, r.fn ? r.body.replaceAll(r.fn, name.replace(/\[[\s\S]*$/, "")) : r.body)}</testsuite>`;
         });
         const xml = `<testsuites>${suites.join("")}<testsuite name="pay">${OTHER_TESTS.map((n) => testcase(n, others)).join("")}</testsuite></testsuites>`;
         return { results: parseJUnit(xml, failures, rulesFor(runner.command, seen.size ? seen : undefined)), failures };
@@ -235,44 +188,6 @@ test("a test case is OK only when its test ran and passed with the change, with 
 
 test("a guard whose test passed with the change is OK", () => {
   assertNone(result.found.guardOkWhenHeadPassed);
-});
-
-const FACT_GROUPS = readdirSync(new URL("./fixtures/runners/", import.meta.url))
-  .filter((f) => f.startsWith("playwright-") && f.endsWith(".facts.json"))
-  .map((f) => f.replace(/\.facts\.json$/, ""));
-
-test(`a Playwright test that failed or errored is a failed check only when Playwright's own facts say the body ran and an error came from the body, whatever the test command says (${FACT_GROUPS.length} real runs)`, () => {
-  const bad: string[] = [];
-  for (const group of FACT_GROUPS) {
-    const xml = readFileSync(new URL(`./fixtures/runners/${group}.xml`, import.meta.url), "utf8");
-    const seen = parseFacts(readFileSync(new URL(`./fixtures/runners/${group}.facts.json`, import.meta.url), "utf8"));
-    for (const runner of RUNNERS.filter((r) => !r.e2e)) {
-      for (const suite of xml.match(/<testsuite [\s\S]*?<\/testsuite>/g) ?? []) {
-        const host = suite.match(/hostname="([^"]*)"/)?.[1] ?? "";
-        const results = parseJUnit(suite, undefined, rulesFor(runner.command, seen));
-        for (const m of suite.matchAll(/<testcase\b[^>]*?\sname="([^"]*)"[^>]*?\sclassname="([^"]*)"[^>]*>([\s\S]*?)<\/testcase>/g)) {
-          if (!/<(?:failure|error)\b/.test(m[3])) continue;
-          const attempts = seen.get([host, m[2], m[1].replaceAll("&gt;", ">").replaceAll("&amp;", "&")].join(SEP)) ?? seen.get([host, m[2], m[1].replace(/^\[[^\]]*\] /, "")].join(SEP));
-          const want = attempts?.every(([ran, raised]) => ran && raised) ? "failed" : "errored";
-          const got = results.get(m[1].replaceAll("&gt;", ">").replaceAll("&amp;", "&"));
-          if (got !== want) bad.push(`${group} ${m[1]} with ${runner.name}: facts say ${want}, got ${got}`);
-        }
-      }
-    }
-  }
-  assert.equal(bad.length, 0, `${bad.length} counterexamples, the first ones:\n${bad.slice(0, 10).join("\n")}`);
-});
-
-test("a Playwright test that failed or errored is never a failed check when Tesna has no facts for it, whatever the test command says", () => {
-  const bad: string[] = [];
-  for (const group of FACT_GROUPS) {
-    const xml = readFileSync(new URL(`./fixtures/runners/${group}.xml`, import.meta.url), "utf8");
-    for (const runner of RUNNERS.filter((r) => !r.e2e && !r.pytest)) {
-      const results = parseJUnit(xml, undefined, rulesFor(runner.command));
-      for (const [name, outcome] of results) if (outcome === "failed") bad.push(`${group} ${name} with ${runner.name}`);
-    }
-  }
-  assert.equal(bad.length, 0, `${bad.length} counterexamples, the first ones:\n${bad.slice(0, 10).join("\n")}`);
 });
 
 test("a test case without a test key is never proven or OK, whatever the runs report", () => {

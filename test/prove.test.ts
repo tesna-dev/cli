@@ -285,14 +285,15 @@ test("reads e2e's report from .e2e beside its config, and never an old one", asy
   }
 });
 
-test("a run gives Playwright its reporter in a folder of its own, which is removed afterwards, and leaves other runners' environment alone", async () => {
+test("a run gives Playwright its reporter, a CommonJS file in a folder of its own that is removed afterwards, and asks pytest for the short traceback whatever the command is", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
   try {
     await writeFile(join(dir, "fake.mjs"), `import { existsSync, readFileSync, writeFileSync } from "node:fs";\nconst e = process.env;\nwriteFileSync(process.argv[2], JSON.stringify({ reporter: existsSync(e.PW_TEST_REPORTER) && readFileSync(e.PW_TEST_REPORTER, "utf8").includes("TesnaReporter"), path: e.PW_TEST_REPORTER, pytest: e.PYTEST_ADDOPTS ?? null }));\n`);
     await runTests(dir, "node fake.mjs seen.json", [], true);
     const seen = JSON.parse(await readFile(join(dir, "seen.json"), "utf8"));
     assert.equal(seen.reporter, true);
-    assert.equal(seen.pytest, null);
+    assert.equal(seen.pytest, "--tb=short");
+    assert.match(seen.path, /\.cjs$/);
     assert.equal(existsSync(seen.path), false);
     assert.equal(existsSync(join(seen.path, "..")), false);
   } finally {
