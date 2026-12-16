@@ -11,6 +11,7 @@ import { carriesBinding, ciMode, tesnaWorkflow, WORKFLOW, withBinding, workflow,
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
 import { publish } from "./github.ts";
+import { artifactIdentifier, overallProof, renderHtmlReport } from "./html-report.ts";
 import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { BINDING_HEADER, clearPending, errorText, fetchSameOrigin, githubToken, INIT_CI, type Keyless, keylessSetup, keyReason, oidcAvailable, refuseInsecure, refusalError, repositoryFromRemote, repositoryOk } from "./keyless.ts";
 import { progress, renderReport, useColor } from "./report.ts";
@@ -68,11 +69,13 @@ Commands:
                        times per session, and never blocks when Tesna is down.
   prove [KEY...]       Run the linked tests before and after this branch's change. Each must fail
                        before and pass after. Without keys, proves the stories named in the branch
-                       and its commits. With a CI key (tsn_), uploads the results for this commit.
+                       and its commits. With a CI key (tsn_), uploads the results and commit-pinned
+                       HTML proof artifacts for this commit.
 
 Options:
   --json               Machine-readable output
   --verbose            Show the test runner's own output in prove (the run with your change)
+  --html <path>        With prove, write a self-contained HTML proof report to this path
   --project <key>      Project to use (default from tesna.yaml)
   --spec <title|id>    With agree and no key, the pending draft to publish
   --name <text>        With init in a workspace without projects, the name of the first project
@@ -818,6 +821,7 @@ export async function run(argv: string[]): Promise<number> {
       name: { type: "string" },
       spec: { type: "string" },
       env: { type: "string" },
+      html: { type: "string" },
       framework: { type: "string" },
       version: { type: "boolean" },
     },
@@ -837,6 +841,7 @@ export async function run(argv: string[]): Promise<number> {
 
   if ((values.ci || values["dry-run"] || values.repository !== undefined) && command !== "init") throw new CliError("--ci, --repository and --dry-run only work with init.", EXIT.usage);
   if (values.repository !== undefined && !values.ci) throw new CliError("--repository only works with init --ci.", EXIT.usage);
+  if (values.html && command !== "prove") throw new CliError("--html only works with prove.", EXIT.usage);
 
   switch (command) {
     case "login": {
@@ -939,7 +944,7 @@ export async function run(argv: string[]): Promise<number> {
   }
 }
 
-async function prove(keys: string[], values: { base?: string; env?: string; project?: string; verbose?: boolean }, json: boolean) {
+async function prove(keys: string[], values: ProveValues, json: boolean) {
   const live = progress(process.stderr, !values.verbose);
   try {
     return await proveWith(keys, values, json, live);
@@ -948,7 +953,7 @@ async function prove(keys: string[], values: { base?: string; env?: string; proj
   }
 }
 
-type ProveValues = { base?: string; env?: string; project?: string; verbose?: boolean };
+type ProveValues = { base?: string; env?: string; html?: string; project?: string; verbose?: boolean };
 type ProvePlan = {
   project: string;
   sub: string;
@@ -1089,11 +1094,12 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
 
   const token = local ? undefined : (await settings()).token;
   const commit = (!local && prHeadSha()) || proof.head;
+  const envName = values.env ?? config.env ?? "Web";
   let uploaded: number | undefined;
-  if ((token?.startsWith("tsn_") || (!local && !token && oidcAvailable())) && reportable.length) {
+  const canUpload = Boolean((token?.startsWith("tsn_") || (!local && !token && oidcAvailable())) && reportable.length);
+  if (canUpload) {
     say("Sending the results to Tesna");
-    const env = values.env ?? config.env ?? "Web";
-    const query = new URLSearchParams({ project, env, sha: commit });
+    const query = new URLSearchParams({ project, env: envName, sha: commit });
     const rows = reportable.map((v) => ({
       key: v.test_key,
       status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
@@ -1122,6 +1128,41 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
 
   const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows), ...configFlags(proof.configs)];
   const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined, notes: proof.notes.length ? proof.notes : undefined };
+  if (values.html) {
+    await mkdir(dirname(resolve(values.html)), { recursive: true });
+    await writeFile(values.html, renderHtmlReport(result, { sub, env: envName }));
+  }
+  if (!local && canUpload && process.env.TESNA_ARTIFACT !== "false") {
+    for (const story of wanted) {
+      const storyVerdicts = verdicts.filter((v) => v.story === story);
+      if (!storyVerdicts.length) continue;
+      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: storyVerdicts.every(isOk) };
+      try {
+        const res = await request(
+          `/api/v1/stories/${encodeURIComponent(story)}/artifacts`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              identifier: artifactIdentifier(sub),
+              title: sub ? `Tesna prove HTML report (${sub})` : "Tesna prove HTML report",
+              kind: "embedded_html",
+              body: renderHtmlReport(storyResult, { sub, env: envName }),
+              ...(/^[0-9a-f]{7,40}$/i.test(commit) ? { commit_sha: commit } : {}),
+              proof: overallProof(storyVerdicts),
+              environment: envName,
+            }),
+          },
+          { keyless: true },
+        );
+        if (!res.ok && res.status !== 404) {
+          const err = ((await res.json().catch(() => ({}))) as { error?: unknown }).error;
+          process.stderr.write(`tesna: couldn't upload HTML artifact for ${story}: ${failureText({ error: err }, res.status)}\n`);
+        }
+      } catch (e) {
+        process.stderr.write(`tesna: couldn't upload HTML artifact for ${story}: ${e instanceof Error ? e.message : e}\n`);
+      }
+    }
+  }
   const count = (kind: string) => verdicts.filter((v) => v.verdict === kind).length;
   if (!local && process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
   if (!local && process.env.GITHUB_OUTPUT) {
@@ -1137,6 +1178,6 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
     if (uploaded !== undefined) console.log(`\nUploaded ${uploaded} results for ${commit.slice(0, 7)}.`);
     else if (token?.startsWith("tsp_")) console.log("\nResults are recorded when this runs in CI with a CI key (tsn_).");
   }
-  if (!local) await publish(result, process.env, sub);
+  if (!local) await publish(result, { ...process.env, TESNA_ENV: envName }, sub);
   return result;
 }

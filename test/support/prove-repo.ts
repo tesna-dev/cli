@@ -33,6 +33,9 @@ export async function withRepo(opts: { base: Files; head: Files; cases: Case[]; 
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json" });
+      if (req.method === "POST" && req.url?.endsWith("/artifacts")) {
+        return res.end(JSON.stringify({ artifact_id: "art-1", replaced: false }));
+      }
       if (req.method === "POST") {
         uploads.push(JSON.parse(sent));
         return res.end(JSON.stringify({ matched: uploads.at(-1)!.results.length }));
