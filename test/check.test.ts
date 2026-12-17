@@ -414,6 +414,7 @@ test("what the person said is never read: the agent decides, and the hook never 
         assert.match(reason, /the person told you to stop or not to write tests, say so and stop/);
       }
       const fifo = join(dir, "..", `${SESSION_B}.fifo`);
+      await rm(fifo, { force: true });
       execFileSync("mkfifo", [fifo]);
       assert.match(reasonOf(await hook(dir, stop(SESSION_B, { transcript_path: fifo }, false))), /try 1 of 3/);
       assert.match(reasonOf(await hook(dir, stop(SESSION_B, { transcript_path: dir }))), /try 2 of 3/);
