@@ -205,7 +205,7 @@ test("a worker whose handlers are added after the script is noted, and a process
 });
 
 test("the listeners the script adds are the four the README names, and nothing else changes in a process with an IPC channel", () => {
-  const listeners = "console.log(JSON.stringify(['uncaughtExceptionMonitor', 'newListener', 'removeListener', 'unhandledRejection', 'uncaughtException', 'warning'].map((e) => process.listenerCount(e))), process.eventNames().length)";
+  const listeners = "console.log(JSON.stringify(['uncaughtExceptionMonitor', 'newListener', 'removeListener', 'unhandledRejection', 'uncaughtException', 'warning'].map((e) => process.listenerCount(e))) + ' ' + process.eventNames().length)";
   const count = (script: string, options?: string) => {
     const out = worker(script, {}, true, options).stdout.trim().split(" ");
     return { each: JSON.parse(out[0]) as number[], names: Number(out[1]) };
