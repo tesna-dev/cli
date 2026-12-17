@@ -40,7 +40,7 @@ Every command takes `--json`. Exit codes: `0` ok, `1` failed, `2` wrong usage, `
 `npx @tesna-dev/cli init` (or `tesna login`) opens your browser. Enter the code your terminal shows, pick the workspace
 and approve; the CLI gets its own token and goes on. It works from agents and remote machines too: open
 the link it prints anywhere you're signed in to Tesna. To use a token you already have: `tesna login tsp_…`. It's saved to `~/.config/tesna/config.json` (readable only by you), together with `TESNA_URL` if you set one.
-In CI, set `TESNA_TOKEN` instead.
+In CI, a CI key as `TESNA_TOKEN` works, and a GitHub Actions job can do without it (see "Keyless CI" below).
 
 ## What `init` writes
 
@@ -57,8 +57,9 @@ an admin, or it is an older Tesna), `init` shows the reason and points to the we
   is kept.
 - A `## Tesna` section in `AGENTS.md` (and `CLAUDE.md` if your repo has one) telling your agent to read the story
   and its test cases before coding, and to draft new work in Tesna first.
-- With `--ci`, `.github/workflows/tesna.yml`, which runs `prove` on every pull request (see below). A workflow that
-  already uses the action is left alone.
+- With `--ci`, `.github/workflows/tesna.yml`, which runs `prove` on every pull request (see below), after asking
+  Tesna to trust the repository so the workflow needs no CI key. A workflow that already uses the action is left
+  alone.
 
 `init` only writes what changed, and says which files. The `AGENTS.md` section also tells your agent to record
 agreements from the chat with `agree`, and only after you said so; a repository that already has the section keeps
@@ -93,8 +94,8 @@ is shown.
 ## Check the setup
 
 `tesna doctor` checks everything `check` and `prove` need and says what to do about each problem: the sign-in, the
-project in `tesna.yaml`, the test command, the base branch, the workflow and its `TESNA_TOKEN` secret (through the
-`gh` CLI, when the repository is on GitHub), and the agent files. It also warns when Playwright or e2e does not
+project in `tesna.yaml`, the test command, the base branch, the workflow (keyless or key-based, and what it lacks: `id-token: write` or the binding code), its
+`TESNA_TOKEN` secret when it uses a key (through the `gh` CLI, when the repository is on GitHub), and the agent files. It also warns when Playwright or e2e does not
 start your app itself, because `prove` runs the tests in two checkouts and each needs its own app. It exits 1 when
 something has to be fixed; warnings do not fail it.
 
@@ -105,6 +106,8 @@ branch added or changed into the base, and runs them in both. Each test case of 
 
 - **proven**: fails without your change, passes with it
 - **proves nothing**: passes even without your change
+- **flaky**: it gave different results when run again, so it is not proven
+- **no rerun result**: a run again wrote no report for it, so it was not compared and is not proven (`flaky` in `--json`)
 - **fails**: fails on your commit
 - **didn't run**: no test with its key ran
 - **guard**: a test case a person marked in Tesna as protecting behaviour that already works; it passes before and
@@ -115,6 +118,16 @@ still exits `1` when it is not proven, but the "agreed tests proven" counts leav
 `(assumed)`, and the summary says how many are assumed and that nobody has agreed them. One that is not proven is
 still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
+
+Before it calls a test case proven, `prove` runs the test files that hold that case two more times on each side, in
+the same checkouts. It runs again the test files your branch changed, the ones the first run used, or, when the branch
+changed no test file, the files among those your `tests:` glob matches that hold the test key or title. A proven row shows the counts (`failed 3/3 → passed 3/3`). If
+any run differs, the row reads `flaky` (`failed 1/3 → passed 3/3`), shows the failure of the run that failed with your
+change, is not proven and makes `prove` exit `1`. A run that writes no report also counts as a run that differs, and
+its row says that (`no rerun result`) instead of "flaky". `prove` never runs your whole suite again: when no file holding
+the case is found, or the test command has no `{files}`, the case is not run again, its row shows the one run it had,
+and one line says why. On the runs again Playwright's retries are off (`--retries=0`), so a test that only passes on a
+retry is flaky; the run with your config keeps its retries. `tesna demo` does not run them again.
 
 Put the test key in the name of the test itself: `test("tes-12.shows-the-balance shows the balance", ...)`. The test
 may sit inside a `describe` block, but a key that is only in the `describe` name is not read by every runner.
@@ -130,13 +143,85 @@ file arguments as patterns, so a test file under a folder such as `app/[id]/` ma
 
 The terminal shows the phase that is running, then the results grouped by story: one row per test case with
 its verdict and what it did without and with your change (`failed → passed`). A test case that fails on your
-commit shows the first lines of its failure message. A test that could not check anything without your change is
-"didn't run before", not proven. That is an error in the report of Vitest, Jest, Mocha, node:test, bun test or
-e2e, which report a failed check or a thrown error as a failure. With e2e, a step its model could not judge
-(`ASSERTION_INCONCLUSIVE`, `MODEL_REFUSED` and the like) counts the same way. Playwright, pytest and other runners
-report a thrown error or a timed-out action as an error too, so there an error counts as a failure, except when
-it says the app did not answer (connection refused). The test runner's own output is hidden; add `--verbose`
-to stream it for the run with your change. Colour is used only on a terminal and never when `NO_COLOR` is set.
+commit shows the first lines of its failure message.
+
+A test that crashed before its body could check anything without your change is "didn't run before", not proven: a
+file that cannot load, a collection or import error, a hook or fixture that errors. That is an error in the report of
+Vitest, Jest, Mocha, node:test, bun test, Playwright, pytest or e2e. A timeout or an assertion inside the test body is
+a failed check, whatever library raised it. With e2e, a step its model could not judge (`ASSERTION_INCONCLUSIVE`,
+`MODEL_REFUSED` and the like) counts as "didn't run before". Other runners report a thrown error as a failure, except
+when it says the app did not answer (connection refused). Playwright and pytest write more detail, and `prove` uses it:
+
+- **pytest** writes a test that raises as a failure, and a collection, setup or fixture error as an error. Tesna reads
+  any report that pytest wrote as pytest's, whatever the test command is called (`pytest`, `python -m pytest`,
+  `make test`, `tox`, a shell script), and for every run it adds `--tb=short` to `PYTEST_ADDOPTS` (and puts it in place of
+  any `--tb` in a command that names pytest), then reads where the traceback starts. A failure whose traceback starts in
+  the test function is a failed check: a `KeyError`, a failed subprocess, bad JSON, a domain error, another exception
+  under `pytest.raises`, or an error in a helper the test calls. A failure whose traceback starts anywhere else (a
+  `unittest` `setUp`, `tearDown`, `asyncSetUp`, `asyncTearDown` or an `addCleanup` callback) reads "didn't run before",
+  even when the test body passed. An import that cannot resolve inside the test (`ImportError`,
+  `ModuleNotFoundError`) and a `SyntaxError` stay "didn't run before". When the option does not reach pytest (a script
+  that clears `PYTEST_ADDOPTS`, or a plugin that changes the traceback), Tesna cannot read where a failure started: the
+  row reads "didn't run before", says the test failed, and asks for `--tb=short` in the `test:` command.
+- **Playwright**: Tesna does not read the report's text to tell the test body from a hook. For its own runs it adds a
+  small reporter through the `PW_TEST_REPORTER` environment variable, which Playwright runs next to the reporters you
+  already use, and a small script through `NODE_OPTIONS`. The script writes a line to a file when Playwright says a test
+  started, and a line for every error no test code caught (a timer that throws, a promise nobody awaited that rejects).
+  Both write to a folder Tesna removes afterwards. The reporter matches a line to a test by the order of the lines
+  alone, never by a clock: the script reads no time, and no environment variable after it loads, so a test that fakes
+  `Date`, `performance.now` or `process.hrtime`, replaces `process.env`, or replaces a built-in the script uses
+  (`fs.openSync`, `fs.writeSync`, `process.on`, `process.emit`) cannot move an error out of its own test. A test that
+  fakes the clock for a good reason (`page.clock.install()`, `@sinonjs/fake-timers`) and fails its check still reads
+  "failed". The script only watches: in a process that has an IPC channel (a Playwright worker, a `child_process.fork`
+  child) it wraps `process.send` to see a test start, adds a monitor for uncaught exceptions, which changes nothing about
+  how they end, and a listener for unhandled rejections only once your code or Playwright has added one of its own, so
+  nothing is swallowed and no exit code changes. In every other process it does nothing. A test in this repository
+  starts Node under every `--unhandled-rejections` mode, with and without an `unhandledRejection` and an
+  `uncaughtException` handler, for a rejection with an error, a rejection with no value and a throw in a timer, in a
+  process and in a process that process started, and requires the same exit code, the same stderr and the same handler
+  calls with the same origin with the script loaded as without it. The script is a file (`dist/preload.cjs`) that stays
+  where the CLI is installed, and Tesna leaves `NODE_OPTIONS` alone when the file is missing, with a line of its own that
+  says the file is missing. A test is a failed check only when all of these hold for every attempt: the script saw the
+  test start in the worker; every hook and fixture before the body finished without an error; no hook or fixture
+  anywhere in the test (an `afterEach`, an `afterAll`, a fixture's teardown) was left unfinished; no error was thrown
+  outside test code while the test ran; and every error that does not belong to a hook or fixture has a stack or a
+  location, or is the test timeout. That is an assertion, an action that timed out, a plain `throw` or a `TypeError` in the
+  test or in a helper, page object or callback it calls. A statement in the test body that fails before the assertion (a
+  failing `test.step`, a `TypeError`, a helper that raises) reads "failed check" like a failing assertion, because it is
+  a failure in the test's own code. Everything else reads "didn't run before": an error in a `beforeEach`, `beforeAll`
+  or fixture, an error with no value (`throw undefined`, `Promise.reject()`), a hook that never finished, and a body that
+  passed while an `afterEach` failed. Reruns, `--retries` and several projects are covered; a test whose attempts fail in
+  different places is never a failed check. The `test:` command does not need to name `playwright test`: a script such as
+  `npm run e2e -- {files}` works, because the reporter and the script travel in the environment. When the command sets
+  `NODE_OPTIONS` itself (`NODE_OPTIONS=--max-old-space-size=4096 npx playwright test`), Tesna's value is replaced, the
+  script is not loaded in the workers, and a failing test reads "didn't run before" with a line that names
+  `NODE_OPTIONS` and says to append to it: `NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=4096"`; on Windows, append in
+  your shell's own syntax. When the command clears the whole environment, the reporter is gone too: the test reads
+  "didn't run before", and one line says to run `playwright test` directly as `test:` in `tesna.yaml` when the command
+  names `playwright test` or the reporter wrote anything. It never reads as a failed check.
+  What is not covered: a test that fails in the body with no value, or exits the process, reads "didn't run before"
+  although it did fail its check. A test that deliberately sabotages the process can still hide an error from the
+  script, for example by removing every listener from `process`, and then a test whose check passed on the base commit
+  can read as failing it. The shapes listed above do not hide an error from it; Tesna cannot rule out others. Every `prove` run,
+  whatever the runner, gets the script in `NODE_OPTIONS`. In a Node process with an IPC channel the script adds a
+  listener for each of `uncaughtExceptionMonitor`, `newListener` and `removeListener`, and one for `unhandledRejection`
+  when one exists already, so code that counts listeners (`process.listenerCount`) sees these, Node's warning for more
+  than ten listeners appears when your code adds the tenth, and `process.removeAllListeners()` with no argument removes
+  the script's listeners too. `process.send` is a wrapper there: it passes every argument and `this` through and
+  returns what Node returns, but `process.send.toString()` shows the wrapper, and a `method` getter on the message is
+  read one extra time, and an error `process.send` throws has one more stack frame. A process that outlives the installed CLI (a daemon or a watch server the test command
+  started, still running after the CLI was upgraded or removed) cannot load the file when it starts a child, and that
+  child stops with `Cannot find module`. The matrix test ran on Node 22 and 24; other Node versions and other runtimes
+  that read `NODE_OPTIONS` are not checked. The Stop hook's `check` does not use any of this: it runs your test command
+  as written.
+
+Flags, not blocks: when the branch changes the workflow that runs Tesna, or the `test`, `tests` or `install` key in
+`tesna.yaml`, the report adds a note to read that change first. The note never changes the exit code, and a whole-line
+comment that mentions `tesna prove` does not make a workflow a Tesna workflow (a `#` inside a command does not hide one). Reusable workflows, npm scripts that wrap
+`tesna prove` and composite actions are not covered.
+
+The test runner's own output is hidden; add `--verbose` to stream it for the run with your change. Colour is used only
+on a terminal and never when `NO_COLOR` is set.
 
 `init` writes the test command to `tesna.yaml`. To change it, use `{files}` for the test files and `{junit}` for a
 JUnit report (Jest and Playwright get the report path through their own environment variables, Jest needs the
@@ -158,10 +243,13 @@ ever come from CI, never from the agent's own word. Each result carries its verd
 test cases are proven and which prove nothing.
 
 `tesna init --ci` writes this workflow for you, with your package manager's install step and, for Playwright or
-e2e, the step that installs their browsers. Then create a CI key and store it with
-`gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings > API keys with the
-dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repository name>`); an older Tesna gets the two plain
-steps instead.
+e2e, the step that installs their browsers. It first asks Tesna to trust the repository, then writes the key-free
+workflow shown below. When Tesna can't offer keyless CI to you (see "Keyless CI"), it says why and writes the
+key-based one, and you create a CI key and store it with `gh secret set TESNA_TOKEN`. `init --ci` and `doctor` print the link that opens Settings >
+API keys with the dialog ready (`<your workspace>/settings/api-keys?new=ci&name=<repository name>`); an older Tesna
+gets the two plain steps instead.
+
+The key-based workflow:
 
 ```yaml
 # .github/workflows/tesna.yml
@@ -184,10 +272,76 @@ jobs:
           token: ${{ secrets.TESNA_TOKEN }}   # a CI key from Tesna, Settings > API keys
 ```
 
+### Keyless CI
+
+With keyless CI there is no CI key to create in the browser and no secret to set: each Actions job proves who it is
+with a short-lived token that GitHub signs, after a workspace owner or admin has approved the repository once.
+`tesna init --ci` asks for that approval for the repository named by your `origin` remote (it shows the name first;
+pass `--repository owner/name` when GitHub calls it something else now, for example after an organization rename,
+or when the remote is a host alias such as `git@work:acme/shop.git` that the CLI can't read),
+prints an approval link, waits up to ten minutes on a terminal, and then writes the workflow with
+`permissions: id-token: write`. With `--json`, or without a terminal, it never waits: it prints the link, exits 1,
+and a second `tesna init --ci` after approving collects the code and writes the workflow. If nobody approves in
+time, the link has expired: run it again for a new one. A rerun never asks again while a saved request is waiting,
+from any checkout or worktree of the repository.
+
+`init --ci` writes the key-based workflow only when keyless CI isn't available to you: this Tesna doesn't offer it,
+you aren't a workspace owner or admin, or your saved sign-in can't ask (run `tesna login` again). Every other
+refusal (a rate limit, the limit on trusted repositories and pending requests, another request made at the same
+moment, a request declined or expired, a repository another project already trusts, or a name it can't read) is
+"not finished": it exits 1, writes no workflow, and says what to do next.
+
+On a keyless workflow that already exists, someone who can't ask Tesna for trust (not a workspace owner or admin, a
+sign-in that can only read, or a Tesna without keyless CI) gets exit 0 and one line saying `init` left the file as it is
+and that an owner or admin renews the binding code with `tesna init --ci` when a run is refused.
+
+On a GitHub Enterprise Server remote keyless CI is not offered (Tesna trusts tokens issued by github.com), so use the
+key-based workflow there: `init --ci` stops at that remote, and `--repository` would not make Enterprise Server's tokens trusted.
+
+The binding code in the workflow works for one day after Tesna issues it. If the first pull request comes later, the run
+is refused as not trusted. Run `tesna init --ci` again in the repository: on a keyless workflow it asks Tesna
+again, you approve the new link, and it rewrites only the `binding:` value in that file (or adds it under the
+action when the file has none). Commit the file. Tesna drops an approval that nobody used within the day, so this asks
+for a new one on its own. Two cases need a workspace owner or admin first:
+
+- Tesna answers that the repository is already trusted and bound (it was deleted and re-created, or moved to
+  another owner, so GitHub's identity for it changed): `init --ci` changes nothing and says so. Revoke the entry in
+  Settings > API keys, then run it again.
+- The approval was used for a repository with a different name, so Tesna cancelled it: run `init --ci --repository
+  owner/name` with the name GitHub shows now.
+
+An existing key-based workflow is left alone, with one line on how to switch: delete it, then run `tesna init --ci`.
+
+```yaml
+# .github/workflows/tesna.yml (the lines that differ from the key-based one)
+    permissions:
+      id-token: write
+    steps:
+      - uses: tesna-dev/cli@v0
+        with:
+          binding: "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA"
+```
+
+The binding code in the workflow file is a plain value on purpose: Tesna hands it out once, accepts it for one day
+and ties the trust to your repository on the first run, after which it is ignored, and on its own it lets nobody in,
+because a run also needs a token GitHub signs for a repository with exactly the approved name. Keep the file as
+`init` wrote it; once Tesna has bound the repository on its first run, the code is ignored and a workflow without one
+is fine (`tesna doctor` says so). Pull requests from forks get no identity token from GitHub, so keyless CI cannot run on them.
+
+When you run `tesna prove` yourself instead of through the action, give the job `id-token: write` and set
+`TESNA_BINDING` to the code. A CI key in `TESNA_TOKEN` always wins when it is set. A refused run says what to do
+next in one sentence, for each reason Tesna gives.
+
+Only `tesna prove` and `tesna doctor` use the job's identity token. The agent commands (`story`, `start`, `todo`, `link`,
+`draft`, `agree`, `check`) never ask GitHub for one: without a Tesna sign-in or a `TESNA_TOKEN` they say so. `prove`
+checks its credentials with one request before the tests run, so a missing or refused credential fails at once instead
+of after both test runs. A request that carries the identity token or the binding code never follows a redirect to another
+address, and keyless CI refuses plain http to any host but this machine.
+
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
 to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
-`working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
+`token` (a CI key; leave it out for keyless CI), `binding`, `working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
 have to be proven), `assumed` (how many of the test cases nobody has agreed yet), `guards`, `uploaded`, `commit`.
 
 On a pull request the action also:

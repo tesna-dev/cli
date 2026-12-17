@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -138,14 +138,14 @@ test("init --ci adds the workflow once and says how to give it a key", async () 
   try {
     await inRepo({ "package.json": JSON.stringify({ devDependencies: { vitest: "^3" } }), "package-lock.json": "{}" }, async (dir) => {
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       const yml = await readFile(join(dir, ".github", "workflows", "tesna.yml"), "utf8");
       assert.match(yml, /- run: npm ci\n {6}- uses: tesna-dev\/cli@v0/);
       assert.match(out, /Wrote tesna\.yaml, AGENTS\.md, \.github\/workflows\/tesna\.yml\./);
       assert.match(out, /Added \.github\/workflows\/tesna\.yml[\s\S]*Settings > API keys[\s\S]*gh secret set TESNA_TOKEN/);
       const again = await capture(() => run(["init", "--ci"]));
       assert.match(again, /Nothing to write: everything is already set up\./);
-      assert.match(again, /\.github\/workflows\/tesna\.yml already runs tesna prove\./);
+      assert.match(again, /\.github\/workflows\/tesna\.yml already runs tesna prove with a CI key, so init left it alone\./);
     });
   } finally {
     server.close();
@@ -233,7 +233,7 @@ test("doctor says what is set up and what to fix", async () => {
       assert.match(before, /✓ Signed in to Tesna \(1 project\)/);
       assert.match(before, /✗ No tesna\.yaml with a project here\n {4}npx @tesna-dev\/cli init/);
       assert.match(before, /2 problems to fix\./);
-      await capture(() => run(["init", "--ci", "--hooks"]));
+      await capture(() => run(["init", "--ci", "--hooks", "--repository", "acme/shop"]));
       await writeFile(join(dir, "playwright.config.ts"), "export default {\n  // webServer: { command: 'npm start' },\n};\n");
       const pw = "project: TES\ntest: npx playwright test {files} --reporter=junit\n";
       const jest = await readFile(join(dir, "tesna.yaml"), "utf8");
@@ -252,6 +252,7 @@ test("doctor says what is set up and what to fix", async () => {
         "fail: Jest needs jest-junit to write its report",
         "warn: No base branch found (origin/main, origin/master, main, master)",
         "ok: CI: .github/workflows/tesna.yml runs tesna prove",
+        "ok: CI uses a CI key (the TESNA_TOKEN secret)",
         "ok: AGENTS.md tells your agent about Tesna",
         "ok: Claude Code Stop hook is installed",
       ]);
@@ -317,12 +318,16 @@ test("prove points to init when there is no test command", async () => {
   });
 });
 
+const proveRequests: { method?: string; url?: string; headers: IncomingHttpHeaders }[] = [];
+
 async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>, assumed: string[] = []) {
   const uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[] = [];
+  proveRequests.length = 0;
   const server = createServer((req, res) => {
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
+      proveRequests.push({ method: req.method, url: req.url, headers: req.headers });
       res.writeHead(200, { "content-type": "application/json" });
       if (req.method === "POST") {
         uploads.push(JSON.parse(sent));
@@ -404,11 +409,11 @@ test("prove reports phases on stderr, groups results by story and hides the runn
       out = await capture(async () => (code = await run(["prove"])));
     });
     assert.equal(code, EXIT.failed);
-    assert.equal(err, "Setting up checkouts of the base commit and of yours\nWithout your change: running the tests (1 of 2)\nWith your change: running the tests (2 of 2)\n");
+    assert.equal(err, "Setting up checkouts of the base commit and of yours\nWithout your change: running the tests (1 of 2)\nWith your change: running the tests (2 of 2)\nRunning the tests again to check they are stable (1 of 2)\nRunning the tests again to check they are stable (2 of 2)\n");
     assert.match(out, /^tesna prove: TES-1 on [0-9a-f]{7}, base [0-9a-f]{7}\n\nTES-1 {2}Pay with a gift card\n/);
-    assert.match(out, /✓ proven +Covers part of the order +failed → passed/);
+    assert.match(out, /✓ proven +Covers part of the order +failed 3\/3 → passed 3\/3/);
     assert.match(out, /✓ guard: still passes +Totals keep two decimals +passed → passed/);
-    assert.match(out, /✓ proven +Rejects an expired card +failed → passed/);
+    assert.match(out, /✓ proven +Rejects an expired card +failed 3\/3 → passed 3\/3/);
     assert.match(out, /✗ fails +Pays in full +failed → failed\n +Expected values to be strictly equal:\s*0 !== 1\n/);
     assert.match(out, /✗ proves nothing +Keeps a zero total +passed → passed/);
     assert.match(out, /Changed tests worth a look\n +! old\.test\.js[^\n]*\n +1 assertion removed, 0 added/);
@@ -460,6 +465,49 @@ test("in CI, a test that proves nothing is uploaded as skipped, so it never coun
   });
 });
 
+test("in a keyless CI job, prove sends GitHub's token with the binding code on every request and uploads the same results", async () => {
+  const asked: { audience: string | null; authorization: string | undefined }[] = [];
+  const github = createServer((req, res) => {
+    asked.push({ audience: new URL(req.url ?? "", "http://x").searchParams.get("audience"), authorization: req.headers.authorization });
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ value: "eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln" }));
+  });
+  await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
+  try {
+    await provedRepo(async (_dir, uploads) => {
+      delete process.env.TESNA_TOKEN;
+      Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${(github.address() as AddressInfo).port}/token?api-version=2.0`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA" });
+      let out = "";
+      try {
+        await stderrOf(async () => void (out = await capture(() => run(["prove"]))));
+      } finally {
+        for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];
+        process.env.TESNA_TOKEN = "tsp_test";
+      }
+      assert.deepEqual(
+        uploads[0].results.map((r) => [r.key, r.status, r.proof]),
+        [
+          ["tes-1.part", "passed", "proven"],
+          ["tes-1.decimals", "passed", "guard"],
+          ["tes-1.expired", "passed", "proven"],
+          ["tes-1.full", "failed", "fails"],
+          ["tes-1.zero", "skipped", "proves_nothing"],
+        ],
+      );
+      assert.ok(proveRequests.length >= 2);
+      for (const sent of proveRequests) {
+        assert.equal(sent.headers.authorization, "Bearer eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln", sent.url);
+        assert.equal(sent.headers["x-tesna-binding"], "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA", sent.url);
+      }
+      assert.equal(asked.length, proveRequests.length);
+      assert.ok(asked.every((a) => a.audience === process.env.TESNA_URL && a.authorization === "Bearer request-secret"));
+      assert.match(out, /Uploaded 5 results for [0-9a-f]{7}\./);
+      assert.doesNotMatch(out, /eyJhbGci|request-secret|Zm9vYmFy/);
+    });
+  } finally {
+    github.close();
+  }
+});
+
 test("prove says which test cases are assumed, counts only the agreed ones, and judges, uploads and exits as before", async () => {
   const asked = async () => {
     let code = 0;
@@ -490,14 +538,14 @@ test("prove says which test cases are assumed, counts only the agreed ones, and 
       assert.deepEqual(uploads[0], plainUploads);
       assert.deepEqual(got!.json.verdicts.map((v: { verdict: string }) => v.verdict), plain!.json.verdicts.map((v: { verdict: string }) => v.verdict));
       assert.deepEqual(got!.json.verdicts.map((v: { assumed?: boolean }) => v.assumed), [true, undefined, undefined, true, undefined]);
-      assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed → passed/);
+      assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed 3\/3 → passed 3\/3/);
       assert.match(got!.out, /✗ fails \(assumed\) +Pays in full +failed → failed/);
-      assert.match(got!.out, /✓ proven +Rejects an expired card +failed → passed/);
+      assert.match(got!.out, /✓ proven +Rejects an expired card +failed 3\/3 → passed 3\/3/);
       assert.match(got!.out, /\n1 of 2 agreed tests proven\.\n2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: tesna agree TES-1\n1 guard still passes\.\n\nNext:\n {2}1 proves nothing: .*\n {2}1 fails: fix the code, not the test case\n/);
       assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nassumed=2\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n/);
       const markdown = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
       assert.match(markdown, /^### Tesna prove · 1 of 2 agreed test cases proven · 2 assumed, not agreed yet · 1 proves nothing · 1 fails · 1 guard still passes\n/);
-      assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(assumed, not agreed yet\) \|/);
+      assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(failed 3\/3 → passed 3\/3\) \(assumed, not agreed yet\) \|/);
       assert.match(markdown, /2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: `tesna agree TES-1`\n/);
     } finally {
       process.env.TESNA_TOKEN = "tsp_test";
@@ -966,7 +1014,7 @@ test("init --ci links to the prefilled CI key dialog when the server names the w
       await mkdir(dir);
       process.chdir(dir);
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       assert.match(out, /It needs a CI key:\n {2}Create the CI key: https:\/\/app\.example\.test\/acme\/settings\/api-keys\?new=ci&name=my%20app\n {2}Store it as a repository secret: {2}gh secret set TESNA_TOKEN\n/);
       assert.doesNotMatch(out, /1\. Create one/);
     });
@@ -977,7 +1025,7 @@ test("init --ci links to the prefilled CI key dialog when the server names the w
   try {
     await inRepo({}, async (dir) => {
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir });
-      const out = await capture(() => run(["init", "--ci"]));
+      const out = await capture(() => run(["init", "--ci", "--repository", "acme/shop"]));
       assert.match(out, /1\. Create one in Tesna under Settings > API keys[\s\S]*2\. Store it as a repository secret: {2}gh secret set TESNA_TOKEN/);
       assert.doesNotMatch(out, /Create the CI key/);
     });

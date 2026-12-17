@@ -132,6 +132,27 @@ test("check lists only what is failing or has no test yet, and exits 1", async (
   }
 });
 
+test("check and the Stop hook run the test command as the user wrote it: no reporter, no script in NODE_OPTIONS, no pytest option", async () => {
+  const { server } = await fakeTesna();
+  const probe = `import { readFileSync, writeFileSync } from "node:fs";\nconst [out, ...files] = process.argv.slice(2);\nconst e = process.env;\nwriteFileSync("env.json", JSON.stringify({ options: e.NODE_OPTIONS ?? null, reporter: e.PW_TEST_REPORTER ?? null, notes: e.TESNA_PLAYWRIGHT_UNHANDLED ?? null, pytest: e.PYTEST_ADDOPTS ?? null }));\nwriteFileSync(out, \`<testsuite>\${files.flatMap((f) => readFileSync(f, "utf8").split("\\n").filter(Boolean)).map((l) => \`<testcase name="\${l.split(" ")[1]}"/>\`).join("")}</testsuite>\`);\n`;
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+  try {
+    await inRepo({ "tesna.yaml": "project: TES\ntest: node probe.mjs {junit} {files}\n", "probe.mjs": probe, "gift.test.js": PASS_FAIL }, async (dir) => {
+      await check([]);
+      const seen = () => readFile(join(dir, "env.json"), "utf8").then(JSON.parse);
+      assert.deepEqual(await seen(), { options: "--max-old-space-size=4096", reporter: null, notes: null, pytest: null });
+      await rm(join(dir, "env.json"));
+      await hook(dir, { hook_event_name: "Stop", stop_hook_active: false, cwd: dir });
+      assert.deepEqual(await seen(), { options: "--max-old-space-size=4096", reporter: null, notes: null, pytest: null });
+    });
+  } finally {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+    server.close();
+  }
+});
+
 test("check exits 0 when every test case has a passing test and points to prove", async () => {
   const { server } = await fakeTesna();
   try {

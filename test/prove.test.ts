@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures } from "../src/prove.ts";
+import { basename, dirname, join } from "node:path";
+import { ADVICE, detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures, withPreload } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -214,18 +216,22 @@ test("a runner is named by its own word in the command, the first one when there
 });
 
 test("an error means the test couldn't run only where every runner in the command says so", () => {
-  for (const command of ["npx vitest run {files}", "npx jest {files}", "npx mocha {files}", "node --test {files}", "bun test {files}", "npx e2e run {files}", "vitest run && e2e run"]) {
-    assert.equal(rulesFor(command).error, "errored", command);
-  }
   for (const command of [
+    "npx vitest run {files}",
+    "npx jest {files}",
+    "npx mocha {files}",
+    "node --test {files}",
+    "bun test {files}",
+    "npx e2e run {files}",
+    "vitest run && e2e run",
     "npx playwright test {files} --reporter=junit",
     "python -m pytest --junitxml={junit} {files}",
-    "npx cypress run",
-    "vendor/bin/phpunit --log-junit {junit} {files}",
-    "bun test:e2e {files}",
     "dotenv -e .env.jest -- npx playwright test",
     "vitest run && playwright test",
   ]) {
+    assert.equal(rulesFor(command).error, "errored", command);
+  }
+  for (const command of ["npx cypress run", "vendor/bin/phpunit --log-junit {junit} {files}", "bun test:e2e {files}", "npx cypress run && npx playwright test", "vitest run && npx cypress run"]) {
     assert.equal(rulesFor(command).error, "failed", command);
   }
 });
@@ -238,20 +244,21 @@ test("e2e: a step the model could not judge is not a test that failed", () => {
   assert.equal(parseJUnit(xml("ASSERTION_INCONCLUSIVE"), undefined, rulesFor("npx vitest run")).get("che-9.balance shows [web]"), "failed");
 });
 
-test("Playwright: a thrown error or a timed-out action fails first, an app that doesn't answer does not", () => {
+test("Playwright: a thrown error, a timed-out action or an app that doesn't answer is a test that didn't run before, never proof", () => {
   const xml = `<testsuite>
     <testcase name="che-1.redeem clicks the button"><error message="locator.click: Timeout 500ms exceeded." type="TimeoutError"/></testcase>
     <testcase name="che-1.total throws"><error message="o.missing is not a function" type="TypeError"/><system-out><![CDATA[connect ECONNREFUSED 127.0.0.1:9229]]></system-out></testcase>
     <testcase name="che-1.opens the page [chromium]"><error message="page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:4999/" type="Error"/></testcase>
     <testcase name="che-1.opens the page [firefox]"><error message="page.goto: NS_ERROR_CONNECTION_REFUSED" type="Error"/></testcase>
     <testcase name="che-1.opens the page [webkit]"><error type="Error">page.goto: Could not connect to the server.</error></testcase>
+    <testcase name="che-1.matches"><failure message="expect(received).toBe(expected)" type="expect.toBe">x</failure></testcase>
   </testsuite>`;
   const before = parseJUnit(xml, undefined, rulesFor("npx playwright test {files} --reporter=junit"));
-  const after = parseJUnit(xml.replace(/<error[^>]*(?:\/>|>[^<]*<\/error>)/g, ""));
+  const after = new Map<string, Outcome>([...before.keys()].map((k) => [k, "passed"]));
   const c = (key: string) => ({ story: "CHE-1", title: key, test_key: key });
   assert.deepEqual(
-    judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens")], before, after).map((v) => [v.verdict, v.before]),
-    [["proven", "failed"], ["proven", "failed"], ["no_baseline", "errored"]],
+    judge([c("che-1.redeem"), c("che-1.total"), c("che-1.opens"), c("che-1.matches")], before, after).map((v) => [v.verdict, v.before]),
+    [["no_baseline", "errored"], ["no_baseline", "errored"], ["no_baseline", "errored"], ["proven", "failed"]],
   );
 });
 
@@ -275,6 +282,116 @@ test("reads e2e's report from .e2e beside its config, and never an old one", asy
     const unknown = await runTests(join(dir, "pkg"), `node ../fake.mjs junit.xml '${report('<error message="x"/>')}'`, [], true, undefined, junit);
     assert.equal(unknown.get("che-9.balance shows [web]"), "failed");
   } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run gives Playwright its reporter, a CommonJS file in a folder of its own that is removed afterwards, and asks pytest for the short traceback whatever the command is", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  try {
+    await writeFile(join(dir, "fake.mjs"), `import { existsSync, readFileSync, writeFileSync } from "node:fs";\nconst e = process.env;\nwriteFileSync(process.argv[2], JSON.stringify({ reporter: existsSync(e.PW_TEST_REPORTER) && readFileSync(e.PW_TEST_REPORTER, "utf8").includes("TesnaReporter"), path: e.PW_TEST_REPORTER, pytest: e.PYTEST_ADDOPTS ?? null }));\n`);
+    await runTests(dir, "node fake.mjs seen.json", [], true);
+    const seen = JSON.parse(await readFile(join(dir, "seen.json"), "utf8"));
+    assert.equal(seen.reporter, true);
+    assert.equal(seen.pytest, "--tb=short");
+    assert.match(seen.path, /\.cjs$/);
+    assert.equal(existsSync(seen.path), false);
+    assert.equal(existsSync(join(seen.path, "..")), false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+const ENV_PROBE = `import { writeFileSync } from "node:fs";\nconst e = process.env;\nwriteFileSync(process.argv[2], JSON.stringify({ options: e.NODE_OPTIONS ?? null, reporter: e.PW_TEST_REPORTER ?? null, facts: e.TESNA_PLAYWRIGHT_FACTS ?? null, notes: e.TESNA_PLAYWRIGHT_UNHANDLED ?? null, pytest: e.PYTEST_ADDOPTS ?? null }));\n`;
+
+test("the script Tesna loads into a run is a file that stays where the installed CLI is, after the run and its folder are gone, next to the user's own NODE_OPTIONS", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+  try {
+    await writeFile(join(dir, "probe.mjs"), ENV_PROBE);
+    await runTests(dir, "node probe.mjs seen.json", [], true);
+    const seen = JSON.parse(await readFile(join(dir, "seen.json"), "utf8"));
+    const [, own, path] = seen.options.match(/^(.*?) --require "(.*)"$/);
+    assert.equal(own, "--max-old-space-size=4096");
+    assert.equal(basename(path), "preload.cjs");
+    assert.equal(existsSync(path), true);
+    assert.equal(existsSync(dirname(seen.notes)), false);
+    assert.equal(await readFile(path, "utf8"), await readFile(new URL("../src/preload.cjs", import.meta.url), "utf8"));
+  } finally {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a script that is missing is never put into NODE_OPTIONS, because Node stops every process that cannot load it", () => {
+  assert.equal(withPreload(undefined, join(tmpdir(), "tesna-no-such-preload.cjs")), undefined);
+  assert.equal(withPreload("--max-old-space-size=4096", join(tmpdir(), "tesna-no-such-preload.cjs")), "--max-old-space-size=4096");
+  assert.match(withPreload("--max-old-space-size=4096")!, /^--max-old-space-size=4096 --require ".*preload\.cjs"$/);
+});
+
+test("the script's path reaches Node whole whatever it holds: a space, a single or double quote, a backslash, a dollar sign", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-path-"));
+  try {
+    for (const name of process.platform === "win32" ? ["a b", "it's", "$HOME"] : ["a b", "it's", 'say "hi"', "back\\slash", "$HOME", `all " ' \\ $ and a space`]) {
+      await mkdir(join(dir, name));
+      await writeFile(join(dir, name, "preload.cjs"), `process.stdout.write("loaded");`);
+      const done = spawnSync(process.execPath, ["-e", ""], { env: { ...process.env, NODE_OPTIONS: withPreload("--max-old-space-size=4096", join(dir, name, "preload.cjs")) }, encoding: "utf8" });
+      assert.equal(done.status, 0, `${name}: ${done.stderr}`);
+      assert.equal(done.stdout, "loaded", name);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run whose script file is missing says so on a Playwright failure nobody saw start, and does not blame NODE_OPTIONS", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-missing-"));
+  try {
+    const name = "tes-1.a one";
+    const report = `<testsuites><testsuite name="a.spec.ts" hostname="chromium"><testcase name="${name}" classname="a.spec.ts"><failure message="a.spec.ts:3:5 ${name}" type="FAILURE">a.spec.ts:3:5 › ${name}\n\n Error: boom</failure></testcase></testsuite></testsuites>`;
+    await writeFile(join(dir, "probe.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.TESNA_JUNIT, ${JSON.stringify(report)});\nwriteFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, ${JSON.stringify(JSON.stringify({ [`chromium\u0001a.spec.ts\u0001${name}`]: [[true, true, false]] }))});\nwriteFileSync("options.txt", process.env.NODE_OPTIONS ?? "");\n`);
+    for (const preload of [join(dir, "missing.cjs"), undefined]) {
+      const failures = new Map<string, string>();
+      const results = await runTests(dir, "node probe.mjs", [], true, failures, join(dir, "junit.xml"), { preload });
+      assert.equal(results.get(name), "errored");
+      assert.equal(failures.get(name)!.split("\u0001")[1], preload ? ADVICE.scriptMissing : ADVICE.preload);
+      assert.equal((await readFile(join(dir, "options.txt"), "utf8")).includes("--require"), !preload);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("the Stop hook's run changes nothing in the environment of the test command: no reporter, no script in NODE_OPTIONS, no pytest option", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-env-"));
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = "--max-old-space-size=4096";
+  try {
+    await writeFile(join(dir, "probe.mjs"), ENV_PROBE);
+    await runTests(dir, "node probe.mjs seen.json", [], true, undefined, undefined, { classify: false });
+    assert.deepEqual(JSON.parse(await readFile(join(dir, "seen.json"), "utf8")), { options: "--max-old-space-size=4096", reporter: null, facts: null, notes: null, pytest: null });
+  } finally {
+    if (before === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = before;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a node:test test that starts a process with --unhandled-rejections=warn and expects exit 0 passes under a run, as it does without one", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-nt-"));
+  const context = process.env.NODE_TEST_CONTEXT;
+  delete process.env.NODE_TEST_CONTEXT;
+  try {
+    await writeFile(
+      join(dir, "warn.test.mjs"),
+      `import assert from "node:assert/strict";\nimport { spawnSync } from "node:child_process";\nimport { test } from "node:test";\ntest("tes-1.warn exits 0", () => {\n  const r = spawnSync(process.execPath, ["--unhandled-rejections=warn", "-e", "Promise.reject(new Error('x')); setTimeout(() => {}, 50)"]);\n  assert.equal(r.status, 0);\n});\n`,
+    );
+    const results = await runTests(dir, "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", ["warn.test.mjs"], true, undefined, join(dir, "junit.xml"));
+    assert.equal(results.get("tes-1.warn exits 0"), "passed");
+  } finally {
+    if (context !== undefined) process.env.NODE_TEST_CONTEXT = context;
     await rm(dir, { recursive: true, force: true });
   }
 });

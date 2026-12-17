@@ -25,7 +25,7 @@ Run commands as `npx @tesna-dev/cli <command>` (or `tesna <command>`). Exit code
    - They want a story's case reworded, removed or added, or it has none: the CLI cannot change a story's cases, and a `draft` would make a second story. Ask them to change it in Tesna, or propose it with the `propose_test_changes` tool if the Tesna MCP server is connected. Then run `story TES-12` again and send the new list.
 4. `start TES-12`. Write one test per case with its test key in the name: `test("tes-12.shows-the-balance shows the balance", ...)`. The keys are in `story TES-12`. Then `link tes-12.shows-the-balance path/to/test-file`. Run the new tests before you change the code: each case must fail, except a guard.
 5. While you work, run `check` until it exits 0. Commit, then run `prove TES-12`.
-6. Report each case with the word `prove` printed for it (proven, guard: still passes, proves nothing, fails, didn't run, didn't run before, not automated) and say which are `(assumed)`. Quote its count line and its "assumed" line, but run the `tesna agree` it suggests only if the person says so. Say "done" only when `prove` exits 0.
+6. Report each case with the word `prove` printed for it (proven, guard: still passes, proves nothing, flaky, fails, didn't run, didn't run before, not automated) and say which are `(assumed)`. Quote its count line and its "assumed" line, but run the `tesna agree` it suggests only if the person says so. Say "done" only when `prove` exits 0.
 
 ## When something goes wrong
 

@@ -6,8 +6,13 @@ branding:
   color: green
 inputs:
   token:
-    description: Tesna CI key (tsn_...). Store it as a repository secret.
-    required: true
+    description: Tesna CI key (tsn_...), stored as a repository secret. Leave it out for keyless CI (the job needs permissions id-token write, and tesna init --ci trusts the repository). A key wins when both are set.
+    required: false
+    default: ""
+  binding:
+    description: The one-time binding code tesna init --ci wrote to the workflow. Only the first keyless run uses it, and it works for one day; tesna init --ci renews it.
+    required: false
+    default: ""
   stories:
     description: Story keys to prove, separated by spaces (e.g. TES-12 TES-14). Default is the keys in the branch name and commit messages.
     required: false
@@ -67,6 +72,7 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         TESNA_TOKEN: ${{ inputs.token }}
+        TESNA_BINDING: ${{ inputs.binding }}
         TESNA_URL: ${{ inputs.url }}
         TESNA_STORIES: ${{ inputs.stories }}
         TESNA_BASE: ${{ inputs.base }}
