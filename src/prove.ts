@@ -59,13 +59,14 @@ type Reader = (entry: Entry, report: Report, rules: Rules) => "errored" | "faile
 
 export type Facts = Map<string, [boolean, boolean, boolean][]>;
 
-export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; facts?: Facts; playwright?: boolean };
+export type Rules = { error: "errored" | "failed"; noVerdict?: RegExp; facts?: Facts; playwright?: boolean; scriptMissing?: boolean };
 
 export const ADVICE = {
   blind: "Tesna could not see inside this Playwright run, so it cannot say the test failed at its check. Run `playwright test` directly as `test:` in tesna.yaml.",
   playwright: "Tesna counts a Playwright failure as a failed check only when the error comes from the test itself and every hook and fixture around it finished. Make the test fail at an assertion on the base commit.",
   preload:
-    "Tesna's script did not load in the Playwright worker, so it cannot say the test failed at its check. This usually means the test command sets NODE_OPTIONS and replaces Tesna's value. Append to it instead, for example NODE_OPTIONS=\"$NODE_OPTIONS --max-old-space-size=4096\".",
+    "Tesna's script did not see this test start in the Playwright worker, so it cannot say the test failed at its check. This usually means the test command sets NODE_OPTIONS and replaces Tesna's value. Append to it instead, for example NODE_OPTIONS=\"$NODE_OPTIONS --max-old-space-size=4096\". On Windows, append in your shell's own syntax.",
+  scriptMissing: "Tesna's script file (dist/preload.cjs) is missing from this install of the CLI, so it cannot say the test failed at its check. Reinstall @tesna-dev/cli.",
   pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml.",
   xpass: "This test is marked `xfail(strict=True)` and passed, which pytest reports as a failure. Remove the marker, or make the test fail without your change.",
 };
@@ -134,7 +135,7 @@ export function parseJUnit(xml: string, failures?: Map<string, string>, rules: R
     const decide = (fallback: "errored" | "failed"): Outcome => {
       if (seen) {
         if (seen.every(([ran, raised, loaded]) => ran && raised && loaded)) return "failed";
-        advice = seen.some(([, , loaded]) => !loaded) ? ADVICE.preload : ADVICE.playwright;
+        advice = rules.scriptMissing ? ADVICE.scriptMissing : seen.some(([, , loaded]) => !loaded) ? ADVICE.preload : ADVICE.playwright;
         return "errored";
       }
       const read = READERS.map((reader) => reader(entry!, report, rules)).find((o) => o !== undefined);
@@ -391,9 +392,9 @@ export function pytestCommand(template: string) {
 const PRELOAD = fileURLToPath(new URL("./preload.cjs", import.meta.url));
 
 export const withPreload = (current: string | undefined, preload = PRELOAD) =>
-  existsSync(preload) ? [current, `--require "${preload.replaceAll("\\", "\\\\")}"`].filter(Boolean).join(" ") : current;
+  existsSync(preload) ? [current, `--require "${preload.replace(/[\\"]/g, "\\$&")}"`].filter(Boolean).join(" ") : current;
 
-export type RunOptions = { again?: boolean; classify?: boolean };
+export type RunOptions = { again?: boolean; classify?: boolean; preload?: string };
 
 export async function runTests(
   dir: string,
@@ -402,7 +403,7 @@ export async function runTests(
   quiet: boolean,
   failures?: Map<string, string>,
   junit = join(dir, ".tesna-junit.xml"),
-  { again = false, classify = true }: RunOptions = {},
+  { again = false, classify = true, preload = PRELOAD }: RunOptions = {},
 ) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e) await rm(e2e, { force: true });
@@ -419,13 +420,13 @@ export async function runTests(
         TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
         PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" "),
       });
-      env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS);
+      env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS, preload);
     }
     await shell(testCommand(classify ? pytestCommand(again ? rerunCommand(template) : template) : template, files, junit), dir, quiet, env);
     const facts = factsFile ? await readFile(factsFile, "utf8").then(parseFacts, () => undefined) : undefined;
     for (const path of e2e ? [junit, e2e] : [junit]) {
       try {
-        return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts));
+        return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts, !existsSync(preload)));
       } catch {}
     }
     return new Map<string, Outcome>();
@@ -669,13 +670,14 @@ export function ciSetup(command: string, deps: Record<string, string> = {}) {
   return { node: Math.max(22, ...found.map((r) => r.node ?? 0)), steps: found.flatMap((r) => (r.ci && r.ci.dep in deps ? [r.ci.run] : [])) };
 }
 
-export function rulesFor(command: string, facts?: Facts): Rules {
+export function rulesFor(command: string, facts?: Facts, scriptMissing = false): Rules {
   const found = runnersIn(command);
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
     noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
     facts,
     playwright: found.some((r) => r.name === "Playwright"),
+    ...(scriptMissing ? { scriptMissing } : {}),
   };
 }
 

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures, withPreload } from "../src/prove.ts";
+import { ADVICE, detectRunner, find, frameworkOf, globToRegex, isOk, judge, mentions, type Outcome, parseJUnit, parseYaml, prHeadSha, rulesFor, runTests, setYamlKey, storyKeys, summaryMarkdown, tally, testCommand, type Verdict, withFailures, withPreload } from "../src/prove.ts";
 
 test("reads outcomes from JUnit by name and by classname.name", () => {
   const xml = `<testsuites><testsuite name="s">
@@ -328,6 +329,39 @@ test("a script that is missing is never put into NODE_OPTIONS, because Node stop
   assert.equal(withPreload(undefined, join(tmpdir(), "tesna-no-such-preload.cjs")), undefined);
   assert.equal(withPreload("--max-old-space-size=4096", join(tmpdir(), "tesna-no-such-preload.cjs")), "--max-old-space-size=4096");
   assert.match(withPreload("--max-old-space-size=4096")!, /^--max-old-space-size=4096 --require ".*preload\.cjs"$/);
+});
+
+test("the script's path reaches Node whole whatever it holds: a space, a single or double quote, a backslash, a dollar sign", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-path-"));
+  try {
+    for (const name of process.platform === "win32" ? ["a b", "it's", "$HOME"] : ["a b", "it's", 'say "hi"', "back\\slash", "$HOME", `all " ' \\ $ and a space`]) {
+      await mkdir(join(dir, name));
+      await writeFile(join(dir, name, "preload.cjs"), `process.stdout.write("loaded");`);
+      const done = spawnSync(process.execPath, ["-e", ""], { env: { ...process.env, NODE_OPTIONS: withPreload("--max-old-space-size=4096", join(dir, name, "preload.cjs")) }, encoding: "utf8" });
+      assert.equal(done.status, 0, `${name}: ${done.stderr}`);
+      assert.equal(done.stdout, "loaded", name);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a run whose script file is missing says so on a Playwright failure nobody saw start, and does not blame NODE_OPTIONS", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "tesna-missing-"));
+  try {
+    const name = "tes-1.a one";
+    const report = `<testsuites><testsuite name="a.spec.ts" hostname="chromium"><testcase name="${name}" classname="a.spec.ts"><failure message="a.spec.ts:3:5 ${name}" type="FAILURE">a.spec.ts:3:5 › ${name}\n\n Error: boom</failure></testcase></testsuite></testsuites>`;
+    await writeFile(join(dir, "probe.mjs"), `import { writeFileSync } from "node:fs";\nwriteFileSync(process.env.TESNA_JUNIT, ${JSON.stringify(report)});\nwriteFileSync(process.env.TESNA_PLAYWRIGHT_FACTS, ${JSON.stringify(JSON.stringify({ [`chromium\u0001a.spec.ts\u0001${name}`]: [[true, true, false]] }))});\nwriteFileSync("options.txt", process.env.NODE_OPTIONS ?? "");\n`);
+    for (const preload of [join(dir, "missing.cjs"), undefined]) {
+      const failures = new Map<string, string>();
+      const results = await runTests(dir, "node probe.mjs", [], true, failures, join(dir, "junit.xml"), { preload });
+      assert.equal(results.get(name), "errored");
+      assert.equal(failures.get(name)!.split("\u0001")[1], preload ? ADVICE.scriptMissing : ADVICE.preload);
+      assert.equal((await readFile(join(dir, "options.txt"), "utf8")).includes("--require"), !preload);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("the Stop hook's run changes nothing in the environment of the test command: no reporter, no script in NODE_OPTIONS, no pytest option", async () => {

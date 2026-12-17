@@ -89,6 +89,21 @@ test("a Playwright failure is a failed check only when every attempt's facts say
   }
 });
 
+test("when Tesna's script file is missing from the install, the row says so instead of blaming NODE_OPTIONS", () => {
+  const key = ["chromium", "a.spec.ts", "tes-1.a one"].join(SEP);
+  const facts = parseFacts(JSON.stringify({ [key]: [[true, true, false]] }));
+  const advice = (missing: boolean) => {
+    const failures = new Map<string, string>();
+    parseJUnit(playwright("tes-1.a one"), failures, rulesFor(PLAYWRIGHT, facts, missing));
+    return [...failures.values()][0].split("\u0001")[1];
+  };
+  assert.equal(advice(false), ADVICE.preload);
+  assert.equal(advice(true), ADVICE.scriptMissing);
+  assert.doesNotMatch(ADVICE.scriptMissing, /NODE_OPTIONS/);
+  assert.match(ADVICE.scriptMissing, /Reinstall @tesna-dev\/cli/);
+  assert.match(ADVICE.preload, /On Windows, append in your shell's own syntax\./);
+});
+
 test("the same name in two projects is told apart by the project, with or without the project in the test name", () => {
   const key = (project: string) => [project, "a.spec.ts", "tes-1.a one"].join(SEP);
   const facts = JSON.stringify({ [key("one")]: [[true, true, true]], [key("two")]: [[false, true, true]] });
