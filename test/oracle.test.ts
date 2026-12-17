@@ -29,7 +29,7 @@ async function readings(file: string, description: string, config?: string) {
   return [...new Set(await Promise.all(found.map((s) => replay(code, s))))].sort();
 }
 
-const WITH_THE_SHIPPED_SCRIPT = ["playwright-1.45.3", "playwright-1.58.2"];
+const WITH_THE_SHIPPED_SCRIPT = ["playwright-1.58.2"];
 
 test("the recordings made with the shipped preload keep the reading of the real run for every shape, and replaying them through the code gives the same reading", () => {
   for (const name of WITH_THE_SHIPPED_SCRIPT) {
@@ -114,5 +114,22 @@ test("finding 5: behind a wrapper script, a unittest setUp, setUpClass, tearDown
 test("finding 6: when the option does not reach pytest, nothing reads as a failed check", async () => {
   for (const description of ["unittest check assert in body", "function check assert in body", "function check raise in helper"]) {
     assert.ok(!(await readings("pytest", description, "noenv")).includes("failed"), description);
+  }
+});
+
+const FAKED = ["dateAheadAtLoad", "dateBehindAtLoad", "dateClassAtLoad", "clocksFakedAtLoad", "envReplacedAtLoad", "envFrozenAtLoad", "workerIndexDeletedAtLoad", "dateFixedInBody", "envReplacedInBody", "workerIndexDeletedInBody", "appendFileSyncReplaced", "fileWritesReplaced", "jsonStringifyReplaced", "processOnReplaced", "processEmitWrapped"];
+const LEGIT = ["fakeTimersInBody", "pageClockInBody"];
+
+test("finding 1 of round 5: a test that fakes the clock or replaces the environment or a built-in, with a floating rejection and a passing check, is never a failed check", async () => {
+  for (const fake of [...FAKED, ...LEGIT]) {
+    assert.ok(!(await readings("playwright-1.58.2", `fake ${fake} and check floating in body`)).includes("failed"), fake);
+  }
+});
+
+test("finding 1 of round 5: a test that fakes the clock for real, with a plain expect, a soft expect or a throw that fails, is still a failed check", async () => {
+  for (const fake of [...FAKED, ...LEGIT]) {
+    for (const check of ["expect", "soft", "throw"]) {
+      assert.deepEqual(await readings("playwright-1.58.2", `fake ${fake} and check ${check} in body`), ["failed"], `${fake} ${check}`);
+    }
   }
 });

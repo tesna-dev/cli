@@ -4,8 +4,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Facts, Outcome } from "../../src/prove.ts";
 
-const START = 1_700_000_000_000;
-
 export type Reading = Outcome | "missing";
 export type Truth = { reached: boolean; failsAtCheck: boolean };
 
@@ -57,11 +55,11 @@ export async function replay(code: Code, shape: Shape, failures?: Map<string, st
     try {
       const Reporter = await reporterOf(code.REPORTER);
       process.env.TESNA_PLAYWRIGHT_FACTS = file;
-      const reporter = new Reporter();
-      const lines = (shape.raw as RawTest[]).flatMap((raw, w) => [...(raw.workerUp ? [{ w, t: START - 1, up: true }] : []), ...raw.stray.map((dt) => ({ w, t: START + dt }))]);
-      writeFileSync(noted, lines.map((l) => JSON.stringify(l)).join("\n"));
       process.env.TESNA_PLAYWRIGHT_UNHANDLED = noted;
-      (shape.raw as RawTest[]).forEach((raw, w) => reporter.onTestEnd(rebuild(raw), { steps: raw.steps, errors: raw.errors, retry: raw.retry, status: raw.status, workerIndex: w, startTime: new Date(START) }));
+      const lines = (shape.raw as RawTest[]).flatMap((raw, w) => [...(raw.workerUp ? [`b ${w + 100} ${process.pid} t${w}`] : []), ...raw.stray.map(() => `n ${w + 100}`)]);
+      writeFileSync(noted, lines.join("\n"));
+      const reporter = new Reporter();
+      (shape.raw as RawTest[]).forEach((raw, w) => reporter.onTestEnd(rebuild(raw, `t${w}`), { steps: raw.steps, errors: raw.errors, retry: raw.retry, status: raw.status, workerIndex: w }));
       reporter.onEnd();
       facts = code.parseFacts(readFileSync(file, "utf8"));
     } catch {
@@ -78,10 +76,10 @@ export async function replay(code: Code, shape: Shape, failures?: Map<string, st
 
 export type RawTest = { workerUp: boolean; stray: number[]; project?: string; titlePath: string[]; chain: { type?: string; title: string }[]; location?: { file: string; line: number; column: number }; retry: number; status: string; steps: unknown[]; errors: unknown[] };
 
-function rebuild(raw: RawTest) {
+function rebuild(raw: RawTest, id: string) {
   let parent: unknown;
   for (const link of [...raw.chain].reverse()) parent = { ...link, parent, project: () => ({ name: raw.project }) };
-  return { titlePath: () => raw.titlePath, title: raw.titlePath.at(-1), parent, location: raw.location };
+  return { id, titlePath: () => raw.titlePath, title: raw.titlePath.at(-1), parent, location: raw.location };
 }
 
 export type Row = { runner: string; version: string; cases: number; unsafe: number; notUseful: number; offenders: Shape[]; misses: Shape[] };
