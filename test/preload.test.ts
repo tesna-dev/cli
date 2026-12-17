@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { cells, differences } from "./support/preload-matrix.ts";
@@ -37,6 +38,34 @@ test("the matrix has teeth: a script that rethrows an unhandled rejection when i
     const origin = (o: unknown, name: string) => JSON.stringify(o).includes(`uncaughtException\\",[\\"Error\\",\\"boom\\"],\\"${name}`);
     assert.ok(different.some((d) => d.c.handlers === "exception" && origin(d.without, "unhandledRejection") && origin(d.withIt, "uncaughtException")), "an origin that changed");
     assert.ok(different.length >= 40, `${different.length} differ`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("process.send through the script keeps its length, its `this` and its error when called unbound", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tesna-send-"));
+  const child = join(dir, "child.cjs");
+  writeFileSync(
+    child,
+    `const out = { length: process.send.length };
+try { const s = process.send; s({ a: 1 }); out.unbound = "sent"; } catch (e) { out.unbound = e.constructor.name; }
+const other = { connected: true, _send: (m) => { out.other = m; return true; } };
+try { out.callOther = process.send.call(other, { b: 2 }); } catch (e) { out.callOther = e.constructor.name; }
+process.send(out); process.disconnect();
+`,
+  );
+  const run = (options: string) => {
+    const r = spawnSync(process.execPath, ["-e", `require("node:child_process").fork(${JSON.stringify(child)}).on("message", (m) => console.log(JSON.stringify(m)))`], {
+      env: { ...process.env, NODE_OPTIONS: options },
+      encoding: "utf8",
+    });
+    return r.stdout.trim();
+  };
+  try {
+    const without = run("");
+    assert.equal(JSON.parse(without).length, 4);
+    assert.equal(run(`--require ${JSON.stringify(PRELOAD)}`), without);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

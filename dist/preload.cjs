@@ -1,3 +1,4 @@
+"use strict";
 if (typeof process.send === "function") {
   const { openSync, writeSync, closeSync } = require("node:fs");
   const { pid, ppid, send, on, listeners, removeListener } = process;
@@ -30,11 +31,11 @@ if (typeof process.send === "function") {
     if (rest.length === 1 && rest[0] === seen) removeListener.call(process, event, seen);
   });
 
-  process.send = function (message) {
+  process.send = function (message, handle, options, callback) {
     try {
       const call = message && message.method === "__dispatch__" && message.params;
       if (call && call.method === "testBegin" && call.params) write("b " + pid + " " + ppid + " " + call.params.testId + "\n");
     } catch {}
-    return send.apply(process, arguments);
+    return send.apply(this, arguments);
   };
 }

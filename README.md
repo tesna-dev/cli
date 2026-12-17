@@ -169,7 +169,7 @@ when it says the app did not answer (connection refused). Playwright and pytest 
   Both write to a folder Tesna removes afterwards. The reporter matches a line to a test by the order of the lines
   alone, never by a clock: the script reads no time, and no environment variable after it loads, so a test that fakes
   `Date`, `performance.now` or `process.hrtime`, replaces `process.env`, or replaces a built-in the script uses
-  (`fs.appendFileSync`, `JSON.stringify`, `process.on`, `process.emit`) cannot move an error out of its own test. A test that
+  (`fs.openSync`, `fs.writeSync`, `process.on`, `process.emit`) cannot move an error out of its own test. A test that
   fakes the clock for a good reason (`page.clock.install()`, `@sinonjs/fake-timers`) and fails its check still reads
   "failed". The script only watches: in a process that has an IPC channel (a Playwright worker, a `child_process.fork`
   child) it wraps `process.send` to see a test start, adds a monitor for uncaught exceptions, which changes nothing about
@@ -206,7 +206,9 @@ when it says the app did not answer (connection refused). Playwright and pytest 
   listener for each of `uncaughtExceptionMonitor`, `newListener` and `removeListener`, and one for `unhandledRejection`
   when one exists already, so code that counts listeners (`process.listenerCount`) sees these, Node's warning for more
   than ten listeners appears when your code adds the tenth, and `process.removeAllListeners()` with no argument removes
-  the script's listeners too. A process that outlives the installed CLI (a daemon or a watch server the test command
+  the script's listeners too. `process.send` is a wrapper there: it passes every argument and `this` through and
+  returns what Node returns, but `process.send.toString()` shows the wrapper, and a `method` getter on the message is
+  read one extra time. A process that outlives the installed CLI (a daemon or a watch server the test command
   started, still running after the CLI was upgraded or removed) cannot load the file when it starts a child, and that
   child stops with `Cannot find module`. The matrix test ran on Node 22 and 24; other Node versions and other runtimes
   that read `NODE_OPTIONS` are not checked. The Stop hook's `check` does not use any of this: it runs your test command
