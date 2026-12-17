@@ -209,7 +209,7 @@ when it says the app did not answer (connection refused). Playwright and pytest 
   than ten listeners appears when your code adds the tenth, and `process.removeAllListeners()` with no argument removes
   the script's listeners too. `process.send` is a wrapper there: it passes every argument and `this` through and
   returns what Node returns, but `process.send.toString()` shows the wrapper, and a `method` getter on the message is
-  read one extra time. A process that outlives the installed CLI (a daemon or a watch server the test command
+  read one extra time, and an error `process.send` throws has one more stack frame. A process that outlives the installed CLI (a daemon or a watch server the test command
   started, still running after the CLI was upgraded or removed) cannot load the file when it starts a child, and that
   child stops with `Cannot find module`. The matrix test ran on Node 22 and 24; other Node versions and other runtimes
   that read `NODE_OPTIONS` are not checked. The Stop hook's `check` does not use any of this: it runs your test command
