@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CliError, EXIT, findConfig, request } from "./cli.ts";
+import { CliError, EXIT, failureText, findConfig, request } from "./cli.ts";
 import { baseRef, type Case, DEFAULT_TESTS, find, git, globToRegex, type Outcome, runTests, storyKeys } from "./prove.ts";
 
 type Status = "passing" | "failing" | "missing";
@@ -33,8 +33,8 @@ async function evaluate(keys: string[], opts: { base?: string; project?: string;
   for (const story of named) {
     const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/test-cases`);
     if (res.status === 404 && !keys.length) continue;
-    const body = (await res.json().catch(() => ({}))) as { error?: string; test_cases?: { title: string; test_key: string | null }[] };
-    if (!res.ok) throw new CliError(`${story}: ${body.error ?? res.status}`, EXIT.failed);
+    const body = (await res.json().catch(() => ({}))) as { error?: unknown; test_cases?: { title: string; test_key: string | null }[] };
+    if (!res.ok) throw new CliError(`${story}: ${failureText(body, res.status)}`, EXIT.failed);
     stories.push(story);
     for (const t of body.test_cases ?? []) cases.push({ story, title: t.title, test_key: t.test_key });
   }
