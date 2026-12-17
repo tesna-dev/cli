@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { artifactIdentifier, artifactTitle, renderHtmlReport } from "./html-report.ts";
 import { type Result, summaryMarkdown, tally } from "./prove.ts";
 
 export const marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
@@ -12,10 +13,15 @@ export function statusDescription(r: Result) {
 
 export const commentBody = (r: Result, sub = "") => `${marker(sub)}\n${summaryMarkdown(r)}\n<sub>Checked by [Tesna](https://tesna.dev).</sub>\n`;
 
-async function api(env: NodeJS.ProcessEnv, method: string, path: string, body?: unknown) {
+async function api(env: NodeJS.ProcessEnv, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
   const res = await fetch(`${(env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "")}${path}`, {
     method,
-    headers: { authorization: `Bearer ${env.TESNA_GITHUB_TOKEN}`, accept: "application/vnd.github+json", "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${env.TESNA_GITHUB_TOKEN}`,
+      accept: "application/vnd.github+json",
+      "content-type": "application/json",
+      ...extraHeaders,
+    },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   });
@@ -23,7 +29,7 @@ async function api(env: NodeJS.ProcessEnv, method: string, path: string, body?: 
     const message = ((await res.json().catch(() => ({}))) as { message?: string }).message;
     throw Object.assign(new Error(`${method} ${path} answered ${res.status}${message ? `: ${message}` : ""}`), { status: res.status });
   }
-  return res.json();
+  return res.json().catch(() => ({}));
 }
 
 async function attempt(what: string, permission: string, fn: () => Promise<unknown>) {
@@ -70,5 +76,22 @@ export async function publish(r: Result, env = process.env, sub = "") {
         if (comments.length < 100) return api(env, "POST", `${base}/${number}/comments`, { body: commentBody(r, sub) });
       }
     });
+  }
+  if (env.TESNA_ARTIFACT !== "false") {
+    const identifier = artifactIdentifier(sub);
+    await attempt("publish the pull request artifact", "pull-requests", () =>
+      api(
+        env,
+        "POST",
+        `/repos/${repo}/pulls/${number}/artifacts/${encodeURIComponent(identifier)}`,
+        {
+          title: artifactTitle(r, sub),
+          content_type: "text/html",
+          content: renderHtmlReport(r, { sub, env: env.TESNA_ENV || "Web" }),
+          commit_sha: r.commit,
+        },
+        { "X-GitHub-Api-Version": "2026-03-10" },
+      ),
+    );
   }
 }

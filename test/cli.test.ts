@@ -319,9 +319,18 @@ test("prove points to init when there is no test command", async () => {
 });
 
 const proveRequests: { method?: string; url?: string; headers: IncomingHttpHeaders }[] = [];
+type UploadedArtifact = { url: string; identifier: string; title?: string; kind: string; body: string; commit_sha?: string; proof?: string; environment?: string };
 
-async function provedRepo(fn: (dir: string, uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[]) => Promise<void>, assumed: string[] = []) {
+async function provedRepo(
+  fn: (
+    dir: string,
+    uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[],
+    artifacts: UploadedArtifact[],
+  ) => Promise<void>,
+  assumed: string[] = [],
+) {
   const uploads: { results: { key: string; status: string; message?: string; proof?: string }[] }[] = [];
+  const artifacts: UploadedArtifact[] = [];
   proveRequests.length = 0;
   const server = createServer((req, res) => {
     let sent = "";
@@ -329,6 +338,10 @@ async function provedRepo(fn: (dir: string, uploads: { results: { key: string; s
     req.on("end", () => {
       proveRequests.push({ method: req.method, url: req.url, headers: req.headers });
       res.writeHead(200, { "content-type": "application/json" });
+      if (req.method === "POST" && req.url?.endsWith("/artifacts")) {
+        artifacts.push({ url: req.url, ...JSON.parse(sent) });
+        return res.end(JSON.stringify({ artifact_id: "art-1", replaced: false }));
+      }
       if (req.method === "POST") {
         uploads.push(JSON.parse(sent));
         return res.end(JSON.stringify({ matched: uploads.at(-1)!.results.length }));
@@ -382,7 +395,7 @@ ${lines}});
       await writeFile(join(dir, "old.test.js"), old("  assert.equal(total(10, 0), 10);\n"));
       git("add", "-A");
       git("commit", "-q", "-m", "TES-1");
-      await fn(dir, uploads);
+      await fn(dir, uploads, artifacts);
     });
   } finally {
     server.close();
@@ -473,7 +486,7 @@ test("in a keyless CI job, prove sends GitHub's token with the binding code on e
   });
   await new Promise<void>((r) => github.listen(0, "127.0.0.1", r));
   try {
-    await provedRepo(async (_dir, uploads) => {
+    await provedRepo(async (_dir, uploads, artifacts) => {
       delete process.env.TESNA_TOKEN;
       Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: `http://127.0.0.1:${(github.address() as AddressInfo).port}/token?api-version=2.0`, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-secret", TESNA_BINDING: "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA" });
       let out = "";
@@ -493,7 +506,8 @@ test("in a keyless CI job, prove sends GitHub's token with the binding code on e
           ["tes-1.zero", "skipped", "proves_nothing"],
         ],
       );
-      assert.ok(proveRequests.length >= 2);
+      assert.equal(artifacts.length, 1);
+      assert.ok(proveRequests.length >= 3);
       for (const sent of proveRequests) {
         assert.equal(sent.headers.authorization, "Bearer eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjoxfQ.c2ln", sent.url);
         assert.equal(sent.headers["x-tesna-binding"], "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA", sent.url);
@@ -506,6 +520,30 @@ test("in a keyless CI job, prove sends GitHub's token with the binding code on e
   } finally {
     github.close();
   }
+});
+
+test("prove --html writes a self-contained report and CI syncs commit-pinned HTML artifacts to Tesna", async () => {
+  await provedRepo(async (dir, _uploads, artifacts) => {
+    const htmlPath = join(dir, "reports", "proof.html");
+    process.env.TESNA_TOKEN = "tsn_test";
+    try {
+      await stderrOf(() => capture(() => run(["prove", "--html", htmlPath, "--env", "iOS", "--json"])));
+    } finally {
+      process.env.TESNA_TOKEN = "tsp_test";
+    }
+    const localHtml = await readFile(htmlPath, "utf8");
+    assert.match(localHtml, /^<!doctype html>/);
+    assert.match(localHtml, /Pays in full/);
+    assert.match(localHtml, /iOS/);
+    assert.equal(artifacts.length, 1);
+    assert.equal(artifacts[0].url, "/api/v1/stories/TES-1/artifacts");
+    assert.equal(artifacts[0].identifier, "tesna-prove");
+    assert.equal(artifacts[0].kind, "embedded_html");
+    assert.equal(artifacts[0].proof, "fails");
+    assert.equal(artifacts[0].environment, "iOS");
+    assert.match(artifacts[0].commit_sha ?? "", /^[0-9a-f]{40}$/);
+    assert.match(artifacts[0].body, /^<!doctype html>/);
+  });
 });
 
 test("prove says which test cases are assumed, counts only the agreed ones, and judges, uploads and exits as before", async () => {

@@ -1184,7 +1184,7 @@ test("with a working key or a working keyless setup, prove still runs both test 
       await provableRepo(async (_dir, mark) => {
         const res = await transcript(() => run(["prove", "--json"]));
         assert.equal((await readFile(mark, "utf8")).split("\n").filter(Boolean).length, 2, mode);
-        assert.deepEqual(seen.headers.map((h) => h.path.split("?")[0]), ["/api/v1/projects", "/api/v1/stories/TES-1/test-cases", "/api/v1/runs/ingest"], mode);
+        assert.deepEqual(seen.headers.map((h) => h.path.split("?")[0]), ["/api/v1/projects", "/api/v1/stories/TES-1/test-cases", "/api/v1/runs/ingest", "/api/v1/stories/TES-1/artifacts"], mode);
         assert.equal(JSON.parse(res.out).uploaded, 1, mode);
       });
     }

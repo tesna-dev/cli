@@ -388,6 +388,9 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
         return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ error: 'results.0.proof: Invalid option: expected one of "proven"|"guard"|"proves_nothing"|"no_baseline"|"fails"|"not_run"' }));
       }
       res.writeHead(200, { "content-type": "application/json" });
+      if (req.method === "POST" && req.url?.endsWith("/artifacts")) {
+        return res.end(JSON.stringify({ artifact_id: "art-1", replaced: false }));
+      }
       if (req.method === "POST") {
         uploads.push(JSON.parse(sent));
         return res.end(JSON.stringify({ matched: uploads.at(-1)!.results.length }));

@@ -69,15 +69,18 @@ test("the comment carries the marker, the verdict table, the flags and a link", 
   assert.match(body, /\(https:\/\/tesna\.dev\)/);
 });
 
-type Call = { method: string; url: string; body: Record<string, unknown> };
+type Call = { method: string; url: string; headers: Record<string, string | string[] | undefined>; body: Record<string, unknown> };
 
-async function fakeGitHub(options: { existing?: { id: number; body: string }[]; status?: number } = {}) {
+async function fakeGitHub(options: { existing?: { id: number; body: string }[]; status?: number; artifactStatus?: number } = {}) {
   const calls: Call[] = [];
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (c) => (raw += c));
     req.on("end", () => {
-      calls.push({ method: req.method ?? "", url: req.url ?? "", body: raw ? JSON.parse(raw) : {} });
+      calls.push({ method: req.method ?? "", url: req.url ?? "", headers: req.headers, body: raw ? JSON.parse(raw) : {} });
+      if (options.artifactStatus && req.url?.includes("/artifacts/")) {
+        return res.writeHead(options.artifactStatus, { "content-type": "application/json" }).end(JSON.stringify({ message: "Not Found" }));
+      }
       if (options.status) return res.writeHead(options.status, { "content-type": "application/json" }).end(JSON.stringify({ message: "Resource not accessible by integration" }));
       const reply = (code: number, data: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(data));
       if (req.method === "GET") return reply(200, options.existing ?? []);
@@ -111,7 +114,7 @@ async function warnings(fn: () => Promise<void>) {
   return out;
 }
 
-test("sets the commit status on the head commit and creates the comment", async () => {
+test("sets the commit status, creates the comment, and publishes the PR HTML artifact", async () => {
   const gh = await fakeGitHub();
   try {
     await withEnv(gh.url, {}, (env) => publish(result([v("proven"), v("fails")]), env));
@@ -119,6 +122,7 @@ test("sets the commit status on the head commit and creates the comment", async 
       "POST /repos/acme/shop/statuses/abc1234def",
       "GET /repos/acme/shop/issues/7/comments?per_page=100&page=1",
       "POST /repos/acme/shop/issues/7/comments",
+      "POST /repos/acme/shop/pulls/7/artifacts/tesna-prove",
     ]);
     assert.deepEqual(gh.calls[0].body, {
       state: "failure",
@@ -127,6 +131,11 @@ test("sets the commit status on the head commit and creates the comment", async 
       target_url: "https://github.com/acme/shop/actions/runs/555",
     });
     assert.ok(String(gh.calls[2].body.body).startsWith(MARKER));
+    assert.equal(gh.calls[3].headers["x-github-api-version"], "2026-03-10");
+    assert.equal(gh.calls[3].body.content_type, "text/html");
+    assert.equal(gh.calls[3].body.commit_sha, "abc1234def");
+    assert.match(String(gh.calls[3].body.title), /^Tesna prove · TES-1/);
+    assert.match(String(gh.calls[3].body.content), /^<!doctype html>/);
   } finally {
     gh.server.close();
   }
@@ -145,7 +154,7 @@ test("a passing run sets a success status", async () => {
 test("a later run updates its own comment in place", async () => {
   const gh = await fakeGitHub({ existing: [{ id: 1, body: "someone else" }, { id: 42, body: `${MARKER}\nold` }] });
   try {
-    await withEnv(gh.url, { TESNA_STATUS: "false" }, (env) => publish(result([v("proven")], true), env));
+    await withEnv(gh.url, { TESNA_STATUS: "false", TESNA_ARTIFACT: "false" }, (env) => publish(result([v("proven")], true), env));
     assert.deepEqual(gh.calls.map((c) => `${c.method} ${c.url}`), [
       "GET /repos/acme/shop/issues/7/comments?per_page=100&page=1",
       "PATCH /repos/acme/shop/issues/comments/42",
@@ -156,25 +165,41 @@ test("a later run updates its own comment in place", async () => {
   }
 });
 
-test("in a monorepo each package gets its own status and its own comment", async () => {
+test("in a monorepo each package gets its own status, comment, and PR artifact identifier", async () => {
   const gh = await fakeGitHub({ existing: [{ id: 42, body: `${MARKER}\nfrom the root package` }] });
   try {
     await withEnv(gh.url, {}, (env) => publish(result([v("proven")], true), env, "packages/web"));
     assert.equal(gh.calls[0].body.context, "Tesna prove (packages/web)");
     assert.equal(gh.calls[2].method, "POST");
     assert.ok(String(gh.calls[2].body.body).startsWith("<!-- tesna-prove packages/web -->"));
+    assert.equal(gh.calls[3].url, "/repos/acme/shop/pulls/7/artifacts/tesna-prove-packages-web");
+    assert.match(String(gh.calls[3].body.title), /^Tesna prove \(packages\/web\)/);
   } finally {
     gh.server.close();
   }
 });
 
-test("status and comment can each be turned off, and nothing is posted outside a pull request", async () => {
+test("status, comment, and artifact can each be turned off, and nothing is posted outside a pull request", async () => {
   const gh = await fakeGitHub();
   try {
-    await withEnv(gh.url, { TESNA_STATUS: "false", TESNA_COMMENT: "false" }, (env) => publish(result([v("proven")]), env));
+    await withEnv(gh.url, { TESNA_STATUS: "false", TESNA_COMMENT: "false", TESNA_ARTIFACT: "false" }, (env) => publish(result([v("proven")]), env));
     await withEnv(gh.url, { GITHUB_EVENT_PATH: "/nonexistent.json" }, (env) => publish(result([v("proven")]), env));
     await withEnv(gh.url, { TESNA_GITHUB_TOKEN: "" }, (env) => publish(result([v("proven")]), env));
     assert.equal(gh.calls.length, 0);
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("a 404 from the PR artifacts endpoint only prints a warning and never throws", async () => {
+  const gh = await fakeGitHub({ artifactStatus: 404 });
+  try {
+    let out = "";
+    await withEnv(gh.url, {}, async (env) => {
+      out = await warnings(() => publish(result([v("proven")], true), env));
+    });
+    assert.match(out, /couldn't publish the pull request artifact: POST \/repos\/acme\/shop\/pulls\/7\/artifacts\/tesna-prove answered 404/);
+    assert.equal(gh.calls.length, 4);
   } finally {
     gh.server.close();
   }
@@ -189,6 +214,7 @@ test("an API error only prints a warning that names the permission", async () =>
     });
     assert.match(out, /tesna: couldn't set the commit status: POST \/repos\/acme\/shop\/statuses\/abc1234def answered 403: Resource not accessible by integration\. Give the job `statuses: write`/);
     assert.match(out, /couldn't write the pull request comment.*`pull-requests: write`/);
+    assert.match(out, /couldn't publish the pull request artifact.*`pull-requests: write`/);
   } finally {
     gh.server.close();
   }

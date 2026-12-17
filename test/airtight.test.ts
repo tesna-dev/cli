@@ -145,6 +145,9 @@ async function rerunRepo(
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
+      if (req.method === "POST" && req.url?.endsWith("/artifacts")) {
+        return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ artifact_id: "art-1", replaced: false }));
+      }
       if (req.method === "POST") {
         const refusal = options.reject?.(sent);
         if (refusal) return res.writeHead(refusal.status, { "content-type": "application/json" }).end(JSON.stringify({ error: refusal.error }));
