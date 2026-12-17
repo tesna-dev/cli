@@ -39,7 +39,7 @@ var package_default = {
     "ai-agents"
   ],
   scripts: {
-    build: "bun build src/bin.ts --target node --outfile dist/tesna.mjs",
+    build: `bun build src/bin.ts --target node --outfile dist/tesna.mjs && node -e "fs.copyFileSync('src/preload.cjs', 'dist/preload.cjs')"`,
     test: "node --test test/*.test.ts",
     prepublishOnly: "npm run build && npm test"
   },
@@ -59,7 +59,66 @@ import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+
+// src/playwright-reporter.ts
+var REPORTER = `const { readFileSync, writeFileSync } = require("node:fs");
+
+const SEP = "\\u0001";
+const STEP = /^(?:Before Hooks|After Hooks|Worker Cleanup|(?:beforeEach|afterEach|beforeAll|afterAll) hook)$/;
+const within = (steps) => steps.flatMap((s) => [s, ...within(s.steps)]);
+const unit = (s) => s.category === "fixture" || (s.category === "hook" && STEP.test(s.title));
+const TIMEOUT = /^(?:\\x1b\\[\\d+m)*Test timeout of \\d+ms exceeded\\.(?:\\x1b\\[\\d+m)*$/;
+const PID = process.pid;
+const noted = (file) => {
+  try {
+    return readFileSync(file, "utf8").split("\\n").filter(Boolean).map((l) => l.split(" "));
+  } catch {
+    return [];
+  }
+};
+const watched = (lines, id, nth) => {
+  const begins = lines.flatMap((l, i) => (l[0] === "b" && Number(l[2]) === PID && l.slice(3).join(" ") === id ? [i] : []));
+  const at = begins[nth - 1];
+  if (at === undefined) return { up: false, stray: false };
+  const mine = lines.slice(at + 1).filter((l) => l[1] === lines[at][1]);
+  const end = mine.findIndex((l) => l[0] === "b");
+  return { up: true, stray: (end < 0 ? mine : mine.slice(0, end)).some((l) => l[0] === "n") };
+};
+const same = (a, b) => a.message === b.message && a.stack === b.stack;
+
+class TesnaReporter {
+  constructor() {
+    this.seen = {};
+    this.ended = {};
+    this.notes = process.env.TESNA_PLAYWRIGHT_UNHANDLED;
+    this.facts = process.env.TESNA_PLAYWRIGHT_FACTS;
+  }
+  printsToStdio() {
+    return false;
+  }
+  onTestEnd(test, result) {
+    const units = within(result.steps).filter(unit);
+    const owned = within(units).flatMap((s) => (s.error ? [s.error] : []));
+    const before = result.steps.find((s) => s.category === "hook" && s.title === "Before Hooks");
+    const ran = !!before && !within([before]).some((s) => s.error) && within(units).every((s) => s.duration >= 0);
+    const errors = result.errors.filter((e) => !owned.some((o) => same(o, e)));
+    const { up, stray } = watched(noted(this.notes), test.id, (this.ended[test.id] = (this.ended[test.id] ?? 0) + 1));
+    const raised = !stray && errors.length > 0 && errors.every((e) => e.stack || e.location || TIMEOUT.test(e.message));
+    const path = test.titlePath();
+    const key = [path[1], path[2], path.slice(3).join(" \\u203A ")].join(SEP);
+    (this.seen[key] ??= []).push([ran, raised, up]);
+  }
+  onEnd() {
+    if (this.facts) writeFileSync(this.facts, JSON.stringify(this.seen));
+  }
+}
+
+module.exports = TesnaReporter;
+`;
+
+// src/prove.ts
 var exec = promisify(execFile);
 function parseYaml(text) {
   const out = {};
@@ -98,21 +157,86 @@ function failureText(body) {
 }
 var UNREACHABLE = /CONNECTION[_ ]REFUSED|ECONNREFUSED|Could(?: not|n't) connect to (?:the )?server/i;
 var REFUSED = /net::ERR_CONNECTION_REFUSED|NS_ERROR_CONNECTION_REFUSED|\bECONNREFUSED\b|page\.goto: Could(?: not|n't) connect/;
+var ADVICE = {
+  blind: "Tesna could not see inside this Playwright run, so it cannot say the test failed at its check. Run `playwright test` directly as `test:` in tesna.yaml.",
+  playwright: "Tesna counts a Playwright failure as a failed check only when the error comes from the test itself and every hook and fixture around it finished. Make the test fail at an assertion on the base commit.",
+  preload: `Tesna's script did not see this test start in the Playwright worker, so it cannot say the test failed at its check. This usually means the test command sets NODE_OPTIONS and replaces Tesna's value. Append to it instead, for example NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=4096". On Windows, append in your shell's own syntax.`,
+  scriptMissing: "Tesna's script file (dist/preload.cjs) is missing from this install of the CLI, so it cannot say the test failed at its check. Reinstall @tesna-dev/cli.",
+  pytest: "Tesna could not read where this failure started. Add `--tb=short` to the pytest command in `test:` in tesna.yaml.",
+  xpass: "This test is marked `xfail(strict=True)` and passed, which pytest reports as a failure. Remove the marker, or make the test fail without your change."
+};
+var ADVICE_MARK = "\x01";
+var SEP = "\x01";
+function parseFacts(text) {
+  const facts = new Map;
+  try {
+    for (const [key, attempts] of Object.entries(JSON.parse(text))) {
+      if (Array.isArray(attempts) && attempts.length && attempts.every((a) => Array.isArray(a) && a.length === 3 && a.every((x) => typeof x === "boolean")))
+        facts.set(key, attempts);
+    }
+  } catch {}
+  return facts;
+}
+var PLAYWRIGHT_HEADER = /^(?:\[[^\]]*\] › )*.+?:\d+:\d+ › /;
+var playwrightReader = ({ inner }, _report, rules) => PLAYWRIGHT_HEADER.test(inner.trim().split(`
+`)[0]) ? rules.facts || rules.playwright ? { advice: ADVICE.blind } : "errored" : undefined;
+var IMPORT = /^(?:ImportError|ModuleNotFoundError)\b/;
+var SYNTAX = /^\s*(?:SyntaxError|IndentationError|TabError)\b/m;
+var XPASS = /^\[XPASS\(strict\)\]/;
+var FIRST_ENTRY = /^\s*\S[^\n]*?:\d+: in (\S+)/;
+var pytestReader = ({ tag, type, message, inner, name }, report) => {
+  if (!report.pytest || tag !== "failure" || type !== "")
+    return;
+  if (IMPORT.test(message.trim()) || SYNTAX.test(message))
+    return "errored";
+  if (XPASS.test(message.trim()))
+    return { advice: ADVICE.xpass };
+  const starts = inner.match(FIRST_ENTRY)?.[1];
+  if (starts === undefined)
+    return { advice: ADVICE.pytest };
+  return starts === name.replace(/\[[\s\S]*$/, "") ? "failed" : "errored";
+};
+var READERS = [playwrightReader, pytestReader];
+var PYTEST_WRAPPER = /<testsuites\b[^>]*\sname="pytest tests"/;
 function element(body, tag) {
   const m = body.match(new RegExp(`<${tag}\\b((?:[^>"]|"[^"]*")*?)(?:\\/>|>([\\s\\S]*?)<\\/${tag}>)`));
-  return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`) } : undefined;
+  return m ? { attrs: m[1], text: unescapeXml(`${m[1]} ${m[2] ?? ""}`), inner: unescapeXml((m[2] ?? "").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")) } : undefined;
 }
 function parseJUnit(xml, failures, rules = { error: "errored" }) {
   const results = new Map;
-  const attr = (tag, name) => tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined)?.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&") ?? "";
+  const wrapped = PYTEST_WRAPPER.test(xml);
+  const attr = (tag, name) => unescapeXml(tag.match(new RegExp(`\\s${name}=(?:"([^"]*)"|'([^']*)')`))?.slice(1).find((v) => v !== undefined) ?? "");
+  const suites = [...xml.matchAll(/<testsuite\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g)].map((s) => ({ at: s.index, host: attr(s[1], "hostname"), pytest: wrapped || attr(s[1], "name") === "pytest" }));
   for (const m of xml.matchAll(/<testcase\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/>|>([\s\S]*?)<\/testcase>)/g)) {
     const name = attr(m[1], "name").trim();
     const classname = attr(m[1], "classname").trim();
     const body = m[3] ?? "";
     const failure = element(body, "failure");
     const error = element(body, "error");
-    const outcome = failure ? rules.noVerdict?.test(attr(failure.attrs, "type")) || REFUSED.test(failure.text) ? "errored" : "failed" : error ? UNREACHABLE.test(error.text) ? "errored" : rules.error : /<skipped\b/.test(body) ? "skipped" : "passed";
-    const message = failures && (outcome === "failed" || outcome === "errored") ? failureText(body) : "";
+    const found = failure ?? error;
+    const entry = found && { tag: failure ? "failure" : "error", type: attr(found.attrs, "type"), message: attr(found.attrs, "message"), inner: found.inner, name };
+    const suite = suites.findLast((s) => s.at < m.index);
+    const host = suite?.host ?? "";
+    const report = { pytest: suite?.pytest ?? wrapped };
+    const reported = attr(m[1], "name");
+    const seen = rules.facts && (rules.facts.get([host, attr(m[1], "classname"), reported].join(SEP)) ?? (host && reported.startsWith(`[${host}] `) ? rules.facts.get([host, attr(m[1], "classname"), reported.slice(host.length + 3)].join(SEP)) : undefined));
+    let advice = "";
+    const decide = (fallback) => {
+      if (seen) {
+        if (seen.every(([ran, raised, loaded]) => ran && raised && loaded))
+          return "failed";
+        advice = rules.scriptMissing ? ADVICE.scriptMissing : seen.some(([, , loaded]) => !loaded) ? ADVICE.preload : ADVICE.playwright;
+        return "errored";
+      }
+      const read = READERS.map((reader) => reader(entry, report, rules)).find((o) => o !== undefined);
+      if (typeof read === "object") {
+        advice = read.advice;
+        return "errored";
+      }
+      return read ?? fallback;
+    };
+    const outcome = failure ? rules.noVerdict?.test(entry.type) || REFUSED.test(failure.text) ? "errored" : decide("failed") : error ? UNREACHABLE.test(error.text) ? "errored" : decide(report.pytest ? "errored" : rules.error) : /<skipped\b/.test(body) ? "skipped" : "passed";
+    const message = failures && (outcome === "failed" || outcome === "errored") ? advice ? `${failureText(body)}${ADVICE_MARK}${advice}` : failureText(body) : "";
     for (const key of [name, classname ? `${classname}.${name}` : ""]) {
       if (!key)
         continue;
@@ -152,16 +276,58 @@ function judge(cases, before, after) {
     return { ...c, verdict, before: b, after: a };
   });
 }
+var RERUNS = 2;
+var worst = (runs) => runs.reduce((a, o) => o === "missing" ? a : worse(a, o), undefined) ?? "missing";
+var failureFor = (v, from) => {
+  const raw = v.test_key && from.get(v.test_key) || from.get(v.title.trim()) || [...from].find(([name]) => v.test_key && mentions(name, v.test_key))?.[1];
+  const [text, advice] = raw?.split(ADVICE_MARK) ?? [];
+  return { text, advice };
+};
+var rerunSilent = (v) => {
+  if (v.verdict !== "flaky" || !v.runs)
+    return false;
+  const reported = (runs) => runs.filter((o) => o !== "missing");
+  const steady = (runs) => reported(runs).every((o) => o === runs[0]);
+  return steady(v.runs.before) && steady(v.runs.after) && [...v.runs.before, ...v.runs.after].includes("missing");
+};
+function flakyMessage(v, runs, reruns) {
+  const failed = reruns.after.findIndex((m) => ["failed", "errored"].includes(find(m, v) ?? ""));
+  if (failed >= 0) {
+    const text = reruns.afterFailures?.[failed] && failureFor(v, reruns.afterFailures[failed]).text;
+    return `Run ${failed + 2} of ${RERUNS + 1} with your change failed${text ? `:
+${text}` : "."}`;
+  }
+  return rerunSilent({ ...v, verdict: "flaky", runs }) ? "A run again reported nothing for this test, so it could not be compared with the first." : undefined;
+}
+function settle(verdicts, reruns) {
+  if (!reruns.before.length && !reruns.after.length)
+    return verdicts;
+  return verdicts.map((v) => {
+    if (v.verdict !== "proven" || reruns.skip?.includes(v.test_key))
+      return v;
+    const side = (first, more) => [first, ...more.map((m) => find(m, v) ?? "missing")];
+    const runs = { before: side(v.before, reruns.before), after: side(v.after, reruns.after) };
+    const steady = ([first, ...rest]) => rest.every((o) => o === first);
+    if (steady(runs.before) && steady(runs.after))
+      return { ...v, runs };
+    return { ...v, verdict: "flaky", before: worst(runs.before), after: worst(runs.after), runs, message: flakyMessage(v, runs, reruns) };
+  });
+}
+function runCounts(v) {
+  if (!v.runs)
+    return "";
+  const count = (runs, outcome) => `${outcome} ${runs.filter((o) => o === outcome).length}/${runs.length}`;
+  return `${count(v.runs.before, "failed")} → ${count(v.runs.after, "passed")}`;
+}
 function withFailures(verdicts, failures, baseFailures = new Map) {
   return verdicts.map((v) => {
     const erroredBefore = v.verdict === "no_baseline" && v.before === "errored";
     if (v.verdict !== "fails" && !erroredBefore)
       return v;
-    const from = erroredBefore ? baseFailures : failures;
-    const key = v.test_key;
-    const text = key && from.get(key) || from.get(v.title.trim()) || [...from].find(([name]) => key && mentions(name, key))?.[1];
+    const { text, advice } = failureFor(v, erroredBefore ? baseFailures : failures);
     if (erroredBefore)
-      return { ...v, message: `Without your change the test errored before it could check anything${text ? `:
+      return { ...v, ...advice ? { advice } : {}, message: advice ? `Without your change the test failed${text ? `:
+${text}` : "."}` : `Without your change the test errored before it could check anything${text ? `:
 ${text}` : "."}` };
     return text ? { ...v, message: text } : v;
   });
@@ -171,10 +337,13 @@ var LABEL = {
   guard: "guard: still passes",
   proves_nothing: "proves nothing: passes even without the change",
   no_baseline: "not proven: it couldn't run without the change, so nothing showed it failing there",
+  flaky: "flaky: it gave different results when run again, so it is not proven",
   fails: "fails on this commit",
   not_run: "no test ran for it",
   not_automated: "not automated yet"
 };
+var SILENT_LABEL = "not proven: a run again reported nothing for it, so it was not compared";
+var labelOf = (v) => rerunSilent(v) ? SILENT_LABEL : LABEL[v.verdict];
 function storyKeys(text, projectKey) {
   const escaped = projectKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const re = new RegExp(`\\b${escaped}-(\\d+)\\b`, "gi");
@@ -260,22 +429,76 @@ function e2eReport(dir) {
       return;
   }
 }
-async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml")) {
+var PLAYWRIGHT_TEST = /(?<![\w-])playwright(?:@[\w.^~<>=*-]+)? test(?![\w-])/g;
+function rerunCommand(template) {
+  if (!runnersIn(template).some((r) => r.retriesOff))
+    return template;
+  return template.replace(/\s--retries(?:=\S+|\s+[^\s-]\S*)/g, "").replace(PLAYWRIGHT_TEST, "$& --retries=0");
+}
+var PYTEST_TB = /(?<![\w-])--tb(?:=|\s+)\S+/g;
+function pytestCommand(template) {
+  return runnersIn(template).some((r) => r.name === "pytest") ? template.replace(PYTEST_TB, "--tb=short") : template;
+}
+var PRELOAD = fileURLToPath(new URL("./preload.cjs", import.meta.url));
+var withPreload = (current, preload = PRELOAD) => existsSync(preload) ? [current, `--require "${preload.replace(/[\\"]/g, "\\$&")}"`].filter(Boolean).join(" ") : current;
+async function runTests(dir, template, files, quiet, failures, junit = join(dir, ".tesna-junit.xml"), { again = false, classify = true, preload = PRELOAD } = {}) {
   const e2e = runnersIn(template).some((r) => r.name === "e2e") ? e2eReport(dir) : undefined;
   if (e2e)
     await rm(e2e, { force: true });
-  await shell(testCommand(template, files, junit), dir, quiet, {
-    TESNA_JUNIT: junit,
-    JEST_JUNIT_OUTPUT_FILE: junit,
-    PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit,
-    PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit
-  });
-  for (const path of e2e ? [junit, e2e] : [junit]) {
-    try {
-      return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template));
-    } catch {}
+  await rm(junit, { force: true });
+  const scratch = classify ? await mkdtemp(join(tmpdir(), "tesna-run-")) : undefined;
+  const env = { TESNA_JUNIT: junit, JEST_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_FILE: junit, PLAYWRIGHT_JUNIT_OUTPUT_NAME: junit };
+  const factsFile = scratch && join(scratch, "facts.json");
+  try {
+    if (scratch) {
+      await writeFile(join(scratch, "reporter.cjs"), REPORTER);
+      Object.assign(env, {
+        PW_TEST_REPORTER: join(scratch, "reporter.cjs"),
+        TESNA_PLAYWRIGHT_FACTS: factsFile,
+        TESNA_PLAYWRIGHT_UNHANDLED: join(scratch, "unhandled.log"),
+        PYTEST_ADDOPTS: [process.env.PYTEST_ADDOPTS, "--tb=short"].filter(Boolean).join(" ")
+      });
+      env.NODE_OPTIONS = withPreload(process.env.NODE_OPTIONS, preload);
+    }
+    await shell(testCommand(classify ? pytestCommand(again ? rerunCommand(template) : template) : template, files, junit), dir, quiet, env);
+    const facts = factsFile ? await readFile(factsFile, "utf8").then(parseFacts, () => {
+      return;
+    }) : undefined;
+    for (const path of e2e ? [junit, e2e] : [junit]) {
+      try {
+        return parseJUnit(await readFile(path, "utf8"), failures, rulesFor(template, facts, !existsSync(preload)));
+      } catch {}
+    }
+    return new Map;
+  } finally {
+    if (scratch)
+      await rm(scratch, { recursive: true, force: true });
   }
-  return new Map;
+}
+var once = (subject, plural, why) => `${subject} ran once and ${plural ? "were" : "was"} not run again to check ${plural ? "they are" : "it is"} stable: ${why}.`;
+var NO_FILE = "no test file holding the key or title was found";
+async function rerunPlan(dir, changed, tracked, candidates, template) {
+  const none = (why) => ({ files: [], skip: candidates.map((c) => c.test_key), note: once(`The proven test case${candidates.length > 1 ? "s" : ""}`, candidates.length > 1, why) });
+  if (!template.includes("{files}"))
+    return none("the test command in tesna.yaml has no {files}, so another run would run every test");
+  if (changed.length)
+    return { files: changed, skip: [], note: undefined };
+  const texts = await Promise.all(tracked.map((f) => readFile(join(dir, f), "utf8").then((t) => t.toLowerCase(), () => "")));
+  const picked = new Set;
+  const lost = [];
+  for (const c of candidates) {
+    const needles = [c.test_key, c.title.trim()].filter(Boolean).map((n) => n.toLowerCase());
+    const found = texts.flatMap((t, i) => needles.some((n) => t.includes(n)) ? [i] : []);
+    if (found.length)
+      found.forEach((i) => picked.add(i));
+    else
+      lost.push(c);
+  }
+  if (!picked.size)
+    return none(NO_FILE);
+  const shown = lost.slice(0, 3).map((c) => c.test_key);
+  const names = `${shown.join(", ")}${lost.length > shown.length ? ` and ${lost.length - shown.length} more` : ""}`;
+  return { files: tracked.filter((_, i) => picked.has(i)), skip: lost.map((c) => c.test_key), note: lost.length ? once(names, lost.length > 1, NO_FILE) : undefined };
 }
 async function proveCommit(opts) {
   const root = await git(["rev-parse", "--show-toplevel"]);
@@ -308,12 +531,59 @@ async function proveCommit(opts) {
     opts.onPhase?.("With your change: running the tests (2 of 2)");
     const failures = new Map;
     const after = await runTests(join(afterDir, opts.sub), opts.template, files, opts.quiet, failures);
-    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, refs: `${branch}
-${log}` };
+    const refs = `${branch}
+${log}`;
+    const planned = await opts.cases(refs);
+    const candidates = opts.rerun ? judge(planned.cases, before, after).filter((v) => v.verdict === "proven") : [];
+    const reruns = { before: [], after: [], afterFailures: [] };
+    const notes = [];
+    if (candidates.length) {
+      const here = join(afterDir, opts.sub);
+      const tracked = files.length ? [] : (await git(["ls-files"], here)).split(`
+`).filter((f) => f && opts.tests.test(f));
+      const plan = await rerunPlan(here, files, tracked, candidates, opts.template);
+      if (plan.note)
+        notes.push(plan.note);
+      reruns.skip = plan.skip;
+      if (plan.files.length) {
+        for (let i = 1;i <= RERUNS; i++) {
+          opts.onPhase?.(`Running the tests again to check they are stable (${i} of ${RERUNS})`);
+          reruns.before.push(await runTests(join(beforeDir, opts.sub), opts.template, plan.files, true, undefined, undefined, { again: true }));
+          const rerunFailures = new Map;
+          reruns.after.push(await runTests(join(afterDir, opts.sub), opts.template, plan.files, true, rerunFailures, undefined, { again: true }));
+          reruns.afterFailures.push(rerunFailures);
+        }
+      }
+    }
+    const workflows = await changedWorkflows(root, mergeBase, head);
+    const configs = await changedConfig(root, mergeBase, head, `${prefix}tesna.yaml`);
+    return { root, head, mergeBase, changed, before, after, failures, baseFailures, testDiff, planned, reruns, notes, workflows, configs };
   } finally {
     for (const d of dirs)
       await git(["worktree", "remove", "--force", d], root).catch(() => rm(d, { recursive: true, force: true }));
   }
+}
+var withoutComments = (text) => text.replace(/^\s*#.*$/gm, "");
+var runsTesna = (text) => /\buses:\s*["']?tesna-dev\/|@tesna-dev\/cli|\btesna\s+prove\b/.test(withoutComments(text));
+async function changedWorkflows(root, base, head) {
+  const rows = (await git(["diff", "--name-status", "-M", base, head, "--", ".github/workflows"], root)).split(`
+`).filter(Boolean);
+  const show = (ref, path) => git(["show", `${ref}:${path}`], root).catch(() => "");
+  const changed = [];
+  for (const row of rows) {
+    const paths = row.split("\t").slice(1).filter((p) => /\.ya?ml$/.test(p));
+    const texts = await Promise.all(paths.flatMap((p) => [show(base, p), show(head, p)]));
+    if (paths.length && texts.some(runsTesna))
+      changed.push(paths.at(-1));
+  }
+  return changed;
+}
+var CONFIG_KEYS = ["test", "tests", "install"];
+async function changedConfig(root, base, head, path) {
+  const read = (ref) => git(["show", `${ref}:${path}`], root).then(parseYaml, () => ({}));
+  const [was, now] = await Promise.all([read(base), read(head)]);
+  const keys = CONFIG_KEYS.filter((k) => was[k] !== now[k]);
+  return keys.length ? [{ file: path, keys }] : [];
 }
 function globToRegex(glob) {
   const parts = glob.split(/\s+/).filter(Boolean).map((g) => {
@@ -338,12 +608,13 @@ var DEFAULT_TESTS = "**/*.test.* **/*.spec.* **/__tests__/** **/tests/** **/test
 var COUNT = {
   guard: ["guard still passes", "guards still pass"],
   proves_nothing: ["proves nothing", "prove nothing"],
+  flaky: ["flaky", "flaky"],
   fails: ["fails", "fail"],
   no_baseline: ["test didn't run before", "tests didn't run before"],
   not_run: ["test didn't run", "tests didn't run"],
   not_automated: ["not automated", "not automated"]
 };
-var PROBLEMS = ["proves_nothing", "fails", "no_baseline", "not_run", "not_automated"];
+var PROBLEMS = ["proves_nothing", "flaky", "fails", "no_baseline", "not_run", "not_automated"];
 function tally(verdicts) {
   const agreed = verdicts.filter((v) => !v.assumed);
   const assumed = verdicts.filter((v) => v.assumed);
@@ -360,6 +631,7 @@ function tally(verdicts) {
   };
 }
 var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
+var flagsTitle = (flags) => flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look";
 function summaryMarkdown(r) {
   const t = tally(r.verdicts);
   const icon = (v) => isOk(v) ? "✅" : v.verdict === "not_automated" ? "➖" : "❌";
@@ -372,10 +644,12 @@ function summaryMarkdown(r) {
     "",
     "| | Story | Test case | Verdict |",
     "| --- | --- | --- | --- |",
-    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${LABEL[v.verdict]}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
+    ...r.verdicts.map((v) => `| ${icon(v)} | ${cell(v.story_title ? `${v.story} ${v.story_title}` : v.story)} | ${cell(v.title)} | ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}${v.assumed ? " (assumed, not agreed yet)" : ""} |`),
     "",
     ...t.assumed ? [assumedNote(t, "`"), ""] : [],
-    ...r.flags?.length ? ["#### Changed tests worth a look", "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : [],
+    ...r.verdicts.some((v) => v.advice) ? ["#### What to do", "", ...r.verdicts.filter((v) => v.advice).map((v) => `- ${cell(v.title)}: ${cell(v.advice)}`), ""] : [],
+    ...r.notes?.length ? [...r.notes, ""] : [],
+    ...r.flags?.length ? [`#### ${flagsTitle(r.flags)}`, "", ...r.flags.map((f) => `- \`${f.file}\`: ${cell(f.detail)}`), ""] : [],
     r.uploaded === undefined ? "Results were not uploaded: use a CI key (tsn_) as the token." : `Uploaded ${r.uploaded} results to Tesna.`,
     ""
   ].join(`
@@ -385,7 +659,7 @@ var RUNNERS = [
   { word: "vitest", name: "Vitest", dep: "vitest", test: "npx vitest run {files} --reporter=junit --outputFile={junit}", errorIsNoRun: true },
   { word: "jest", name: "Jest", dep: "jest", test: "npx jest {files} --reporters=default --reporters=jest-junit", needs: "jest-junit", errorIsNoRun: true },
   { word: "mocha", name: "Mocha", dep: "mocha", test: "npx mocha {files} --reporter xunit --reporter-option output={junit}", errorIsNoRun: true },
-  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
+  { word: "playwright", name: "Playwright", dep: "@playwright/test", test: "npx playwright test {files} --reporter=junit", errorIsNoRun: true, retriesOff: true, ci: { dep: "@playwright/test", run: "npx --no-install playwright install --with-deps" } },
   {
     word: "e2e run",
     at: /(?<!(?:--filter|-F|--prefix|-C|--cwd|--dir|--workspace|-w|\bworkspace)\s+)(?:(?<=^|\s)|(?<=\.bin\/))e2e(?:@[\w.^~<>=*-]+)? run\b/,
@@ -399,7 +673,7 @@ var RUNNERS = [
     node: 24
   },
   { word: "cypress", name: "Cypress" },
-  { word: "pytest", name: "pytest" },
+  { word: "pytest", name: "pytest", errorIsNoRun: true },
   { word: "node --test", name: "node:test", test: "node --test --test-reporter=junit --test-reporter-destination={junit} {files}", errorIsNoRun: true },
   { word: "bun test", name: "bun test", test: "bun test {files} --reporter=junit --reporter-outfile={junit}", errorIsNoRun: true }
 ];
@@ -412,11 +686,14 @@ function ciSetup(command, deps = {}) {
   const found = runnersIn(command);
   return { node: Math.max(22, ...found.map((r) => r.node ?? 0)), steps: found.flatMap((r) => r.ci && (r.ci.dep in deps) ? [r.ci.run] : []) };
 }
-function rulesFor(command) {
+function rulesFor(command, facts, scriptMissing = false) {
   const found = runnersIn(command);
   return {
     error: found.length > 0 && found.every((r) => r.errorIsNoRun) ? "errored" : "failed",
-    noVerdict: found.find((r) => r.noVerdict)?.noVerdict
+    noVerdict: found.find((r) => r.noVerdict)?.noVerdict,
+    facts,
+    playwright: found.some((r) => r.name === "Playwright"),
+    ...scriptMissing ? { scriptMissing } : {}
   };
 }
 function detectRunner(pkg) {
@@ -478,7 +755,7 @@ ${untracked}`.split(`
   if (files.length && cases.length) {
     const dir = await mkdtemp2(join2(tmpdir2(), "tesna-check-"));
     try {
-      results = await runTests(join2(root, sub), config.test, files, true, undefined, join2(dir, "junit.xml"));
+      results = await runTests(join2(root, sub), config.test, files, true, undefined, join2(dir, "junit.xml"), { classify: false });
     } finally {
       await rm2(dir, { recursive: true, force: true });
     }
@@ -1420,7 +1697,7 @@ async function keylessSetup(c) {
   if (saved?.binding_code)
     return { mode: "keyless", repository, project: saved.project, binding: saved.binding_code };
   if (saved) {
-    const got2 = await settle(c, saved, WAIT_SECONDS);
+    const got2 = await settle2(c, saved, WAIT_SECONDS);
     if (got2.state !== "gone")
       return outcome(c, saved, got2, again, unavailable, blocked);
     await clearPending();
@@ -1450,10 +1727,10 @@ Approve it in your browser, signed in as a workspace owner or admin:
 `);
   if (c.interactive)
     c.open(asked.approvalUrl);
-  const got = c.interactive ? await settle(c, pending, Math.min(asked.expiresIn, WAIT_SECONDS), asked.interval) : { state: "pending" };
+  const got = c.interactive ? await settle2(c, pending, Math.min(asked.expiresIn, WAIT_SECONDS), asked.interval) : { state: "pending" };
   return outcome(c, pending, got, again, unavailable, blocked);
 }
-async function settle(c, pending, seconds, interval = 2) {
+async function settle2(c, pending, seconds, interval = 2) {
   const poll = () => collectBinding(c.url, pending.request_code);
   if (!c.interactive)
     return poll();
@@ -1489,22 +1766,27 @@ var WORDS = {
   guard: "guard: still passes",
   proves_nothing: "proves nothing",
   no_baseline: "didn't run before",
+  flaky: "flaky",
   fails: "fails",
   not_run: "didn't run",
   not_automated: "not automated"
 };
-var ADVICE = {
+var ADVICE2 = {
   proves_nothing: "make it fail first, or have a person mark it as a guard",
   fails: "fix the code, not the test case",
   no_baseline: "it must run on the base commit and fail there: the file may crash, or the app may not start",
+  flaky: "make the test give the same result every time, then run prove again",
   not_run: "put the test key in the test's name, or run with --verbose",
   not_automated: "write the test, then run tesna link <TEST_KEY> <file>"
 };
+var SILENT_WORD = "no rerun result";
+var SILENT_ADVICE = "the run wrote no report, so check the test command for a crash, a failing step before the tests or too little memory, then run prove again";
 var STYLE = {
   proven: ["✓", 32],
   guard: ["✓", 32],
   proves_nothing: ["✗", 33],
   no_baseline: ["✗", 33],
+  flaky: ["~", 33],
   fails: ["✗", 31],
   not_run: ["✗", 33],
   not_automated: ["·", 2]
@@ -1536,15 +1818,31 @@ function progress(stream, live = true) {
     }
   };
 }
+var NOT_PROVEN = "   not proven";
 var clip = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s;
+function wrap(text, width) {
+  const lines = [];
+  let line = "";
+  for (const word of text.split(/\s+/).filter(Boolean)) {
+    if (line && line.length + 1 + word.length > width)
+      lines.push(line), line = word;
+    else
+      line = line ? `${line} ${word}` : word;
+  }
+  return line ? [...lines, line] : lines;
+}
 function renderReport(r, { color, width }) {
   const paint = (s, code) => color ? `\x1B[${code}m${s}\x1B[0m` : s;
   const t = tally(r.verdicts);
-  const word = (v) => `${WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
+  const word = (v) => `${rerunSilent(v) ? SILENT_WORD : WORDS[v.verdict]}${v.assumed ? " (assumed)" : ""}`;
   const wordW = Math.max(...r.verdicts.map((v) => word(v).length));
-  const outcome2 = (v) => v.before && v.after ? `${v.before} → ${v.after}` : "";
+  const outcome2 = (v) => v.before && v.after ? runCounts(v) || `${v.before} → ${v.after}` : "";
   const outW = Math.max(...r.verdicts.map((v) => outcome2(v).length));
-  const titleW = Math.min(Math.max(12, width - 6 - wordW - (outW ? outW + 2 : 0)), Math.max(...r.verdicts.map((v) => v.title.length)));
+  const room = (tailW2) => width - 6 - wordW - (outW ? outW + 2 : 0) - tailW2;
+  const roomy = room(NOT_PROVEN.length) >= 24;
+  const tail = (v) => roomy && v.verdict === "flaky" && outcome2(v) ? NOT_PROVEN : "";
+  const tailW = Math.max(...r.verdicts.map((v) => tail(v).length));
+  const titleW = Math.min(Math.max(12, room(tailW)), Math.max(...r.verdicts.map((v) => v.title.length)));
   const lines = [`tesna prove: ${r.stories.join(", ")} on ${r.commit.slice(0, 7)}${r.base ? `, base ${r.base.slice(0, 7)}` : ""}`];
   for (const story of r.stories) {
     const rows = r.verdicts.filter((v) => v.story === story);
@@ -1553,14 +1851,16 @@ function renderReport(r, { color, width }) {
     lines.push("", paint(clip(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
     for (const v of rows) {
       const [glyph, code] = STYLE[v.verdict];
-      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome2(v)}` : ""}`.trimEnd());
+      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome2(v)}${tail(v)}` : ""}`.trimEnd());
       for (const line of (v.message ?? "").split(`
 `).filter(Boolean))
         lines.push(paint(`      ${clip(line, width - 6)}`, 2));
+      for (const line of wrap(v.advice ?? "", width - 6))
+        lines.push(paint(`      ${line}`, 2));
     }
   }
   if (r.flags?.length) {
-    lines.push("", paint("Changed tests worth a look", 1));
+    lines.push("", paint(flagsTitle(r.flags), 1));
     for (const f of r.flags)
       lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
   }
@@ -1569,8 +1869,13 @@ function renderReport(r, { color, width }) {
     lines.push(assumedNote(t));
   if (t.guard)
     lines.push(`${t.guard}.`);
-  if (t.problems.length)
-    lines.push("", "Next:", ...t.problems.map((p) => `  ${p.text}: ${ADVICE[p.kind]}`));
+  if (r.notes?.length)
+    lines.push("", ...r.notes);
+  if (t.problems.length) {
+    const silent = r.verdicts.filter(rerunSilent).length;
+    const advice = (p) => p.kind === "flaky" && silent ? [...p.count > silent ? [`  ${p.count - silent} flaky: ${ADVICE2.flaky}`] : [], `  ${silent} gave no result when run again: ${SILENT_ADVICE}`] : [`  ${p.text}: ${ADVICE2[p.kind]}`];
+    lines.push("", "Next:", ...t.problems.flatMap(advice));
+  }
   return lines.join(`
 `);
 }
@@ -1628,6 +1933,8 @@ function tamperFlags(diff, keys) {
   }
   return flags;
 }
+var workflowFlags = (files) => files.map((file) => ({ kind: "workflow_changed", file, detail: "runs Tesna and changed here: read it before you trust this result" }));
+var configFlags = (changes) => changes.map(({ file, keys }) => ({ kind: "config_changed", file, detail: `${keys.join(", ")} changed here: read it before you trust this result` }));
 
 // src/cli.ts
 var EXIT = { ok: 0, failed: 1, usage: 2, unreachable: 3 };
@@ -2703,13 +3010,15 @@ async function proveRun(plan, values, json, live) {
       tests: globToRegex(config.tests ?? DEFAULT_TESTS),
       install: config.install,
       quiet: json || !values.verbose,
+      cases: plan.cases,
+      rerun: !local,
       onPhase: say
     });
   } catch (e) {
-    throw new CliError(e instanceof Error ? e.message : String(e), EXIT.usage);
+    throw e instanceof CliError ? e : new CliError(e instanceof Error ? e.message : String(e), EXIT.usage);
   }
-  const { stories: wanted, cases } = await plan.cases(proof.refs);
-  const verdicts = withFailures(judge(cases, proof.before, proof.after), proof.failures, proof.baseFailures);
+  const { stories: wanted, cases } = proof.planned;
+  const verdicts = withFailures(settle(judge(cases, proof.before, proof.after), proof.reruns), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
   const ok = verdicts.length > 0 && verdicts.every(isOk);
@@ -2720,24 +3029,29 @@ async function proveRun(plan, values, json, live) {
     say("Sending the results to Tesna");
     const env = values.env ?? config.env ?? "Web";
     const query = new URLSearchParams({ project, env, sha: commit });
-    const res = await request(`/api/v1/runs/ingest?${query}`, {
+    const rows = reportable.map((v) => ({
+      key: v.test_key,
+      status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
+      message: isOk(v) ? undefined : `tesna prove: ${labelOf(v)}${v.runs ? ` (${runCounts(v)})` : ""}`,
+      proof: v.verdict,
+      fallback: v.after === "passed" ? "no_baseline" : "fails"
+    }));
+    const send = (older) => request(`/api/v1/runs/ingest?${query}`, {
       method: "POST",
-      body: JSON.stringify({
-        results: reportable.map((v) => ({
-          key: v.test_key,
-          status: v.after === "errored" ? "failed" : isOk(v) || v.after !== "passed" ? v.after : "skipped",
-          message: isOk(v) ? undefined : `tesna prove: ${LABEL[v.verdict]}`,
-          proof: v.verdict
-        }))
-      })
+      body: JSON.stringify({ results: rows.map(({ fallback, ...row }) => older && row.proof === "flaky" ? { ...row, proof: fallback } : row) })
     }, { keyless: true });
-    const body = await res.json().catch(() => ({}));
+    let res = await send(false);
+    let body = await res.json().catch(() => ({}));
+    if (res.status === 400 && /proof/i.test(JSON.stringify(body.error ?? "")) && rows.some((r) => r.proof === "flaky")) {
+      res = await send(true);
+      body = await res.json().catch(() => ({}));
+    }
     if (!res.ok)
       throw new CliError(`Tesna didn't accept the results: ${failureText2(body, res.status)}`, EXIT.failed);
     uploaded = body.matched ?? 0;
   }
-  const flags = tamperFlags(proof.testDiff, cases.map((c) => c.test_key));
-  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined };
+  const flags = [...tamperFlags(proof.testDiff, cases.map((c) => c.test_key)), ...workflowFlags(proof.workflows), ...configFlags(proof.configs)];
+  const result = { commit, base: proof.mergeBase, stories: wanted, ok, uploaded, verdicts, flags: flags.length ? flags : undefined, notes: proof.notes.length ? proof.notes : undefined };
   const count = (kind) => verdicts.filter((v) => v.verdict === kind).length;
   if (!local && process.env.GITHUB_STEP_SUMMARY)
     await appendFile(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));

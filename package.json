@@ -28,7 +28,7 @@
     "ai-agents"
   ],
   "scripts": {
-    "build": "bun build src/bin.ts --target node --outfile dist/tesna.mjs",
+    "build": "bun build src/bin.ts --target node --outfile dist/tesna.mjs && node -e \"fs.copyFileSync('src/preload.cjs', 'dist/preload.cjs')\"",
     "test": "node --test test/*.test.ts",
     "prepublishOnly": "npm run build && npm test"
   },

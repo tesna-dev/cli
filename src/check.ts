@@ -48,7 +48,7 @@ async function evaluate(keys: string[], opts: { base?: string; project?: string;
   if (files.length && cases.length) {
     const dir = await mkdtemp(join(tmpdir(), "tesna-check-"));
     try {
-      results = await runTests(join(root, sub), config.test, files, true, undefined, join(dir, "junit.xml"));
+      results = await runTests(join(root, sub), config.test, files, true, undefined, join(dir, "junit.xml"), { classify: false });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

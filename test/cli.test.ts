@@ -409,11 +409,11 @@ test("prove reports phases on stderr, groups results by story and hides the runn
       out = await capture(async () => (code = await run(["prove"])));
     });
     assert.equal(code, EXIT.failed);
-    assert.equal(err, "Setting up checkouts of the base commit and of yours\nWithout your change: running the tests (1 of 2)\nWith your change: running the tests (2 of 2)\n");
+    assert.equal(err, "Setting up checkouts of the base commit and of yours\nWithout your change: running the tests (1 of 2)\nWith your change: running the tests (2 of 2)\nRunning the tests again to check they are stable (1 of 2)\nRunning the tests again to check they are stable (2 of 2)\n");
     assert.match(out, /^tesna prove: TES-1 on [0-9a-f]{7}, base [0-9a-f]{7}\n\nTES-1 {2}Pay with a gift card\n/);
-    assert.match(out, /✓ proven +Covers part of the order +failed → passed/);
+    assert.match(out, /✓ proven +Covers part of the order +failed 3\/3 → passed 3\/3/);
     assert.match(out, /✓ guard: still passes +Totals keep two decimals +passed → passed/);
-    assert.match(out, /✓ proven +Rejects an expired card +failed → passed/);
+    assert.match(out, /✓ proven +Rejects an expired card +failed 3\/3 → passed 3\/3/);
     assert.match(out, /✗ fails +Pays in full +failed → failed\n +Expected values to be strictly equal:\s*0 !== 1\n/);
     assert.match(out, /✗ proves nothing +Keeps a zero total +passed → passed/);
     assert.match(out, /Changed tests worth a look\n +! old\.test\.js[^\n]*\n +1 assertion removed, 0 added/);
@@ -538,14 +538,14 @@ test("prove says which test cases are assumed, counts only the agreed ones, and 
       assert.deepEqual(uploads[0], plainUploads);
       assert.deepEqual(got!.json.verdicts.map((v: { verdict: string }) => v.verdict), plain!.json.verdicts.map((v: { verdict: string }) => v.verdict));
       assert.deepEqual(got!.json.verdicts.map((v: { assumed?: boolean }) => v.assumed), [true, undefined, undefined, true, undefined]);
-      assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed → passed/);
+      assert.match(got!.out, /✓ proven \(assumed\) +Covers part of the order +failed 3\/3 → passed 3\/3/);
       assert.match(got!.out, /✗ fails \(assumed\) +Pays in full +failed → failed/);
-      assert.match(got!.out, /✓ proven +Rejects an expired card +failed → passed/);
+      assert.match(got!.out, /✓ proven +Rejects an expired card +failed 3\/3 → passed 3\/3/);
       assert.match(got!.out, /\n1 of 2 agreed tests proven\.\n2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: tesna agree TES-1\n1 guard still passes\.\n\nNext:\n {2}1 proves nothing: .*\n {2}1 fails: fix the code, not the test case\n/);
       assert.match(await readFile(process.env.GITHUB_OUTPUT, "utf8"), /^proven=2\ntotal=4\nassumed=2\nguards=1\nuploaded=5\ncommit=[0-9a-f]{40}\n/);
       const markdown = await readFile(process.env.GITHUB_STEP_SUMMARY, "utf8");
       assert.match(markdown, /^### Tesna prove · 1 of 2 agreed test cases proven · 2 assumed, not agreed yet · 1 proves nothing · 1 fails · 1 guard still passes\n/);
-      assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(assumed, not agreed yet\) \|/);
+      assert.match(markdown, /\| ✅ \| TES-1 Pay with a gift card \| Covers part of the order \| proven: fails without the change, passes with it \(failed 3\/3 → passed 3\/3\) \(assumed, not agreed yet\) \|/);
       assert.match(markdown, /2 test cases are assumed: nobody has agreed them yet\. Once a person says they are right: `tesna agree TES-1`\n/);
     } finally {
       process.env.TESNA_TOKEN = "tsp_test";

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { EXIT, run } from "../src/cli.ts";
 
 for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_") || key === "NODE_TEST_CONTEXT") delete process.env[key];
@@ -28,6 +28,10 @@ async function capture(fn: () => Promise<unknown>) {
     process.stderr.write = write;
   }
 }
+
+const sandbox = mkdtempSync(join(tmpdir(), "tesna-t-sandbox-"));
+for (const key of ["TMPDIR", "TMP", "TEMP"]) process.env[key] = sandbox;
+after(() => rmSync(sandbox, { recursive: true, force: true }));
 
 const leftovers = () => readdirSync(tmpdir()).filter((name) => /^tesna-demo-/.test(name));
 
