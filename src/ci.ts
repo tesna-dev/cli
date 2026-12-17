@@ -92,7 +92,7 @@ export function workflowPath(root: string, sub: string) {
   return names.find((name) => !existsSync(join(root, name)));
 }
 
-export function workflow(root: string, sub: string, test: string) {
+export function workflow(root: string, sub: string, test: string, keyless?: { binding?: string }) {
   const dirs = [...new Set(["", sub])];
   const locked = dirs.filter((d) => manager(root, d)?.lock);
   const workspaces = /"workspaces"\s*:/.test(read(join(root, "package.json"))) || existsSync(join(root, "pnpm-workspace.yaml"));
@@ -112,15 +112,196 @@ export function workflow(root: string, sub: string, test: string) {
     "      contents: read",
     "      statuses: write",
     "      pull-requests: write",
+    ...(keyless ? ["      id-token: write"] : []),
     "    steps:",
     "      - uses: actions/checkout@v4",
     ...(installs.length ? ["      - uses: actions/setup-node@v4", "        with:", `          node-version: ${node}`, ...setup] : []),
     ...installs.flatMap((i) => [`      - run: ${i.pm.install}`, ...inDir(i.dir)]),
     ...steps.flatMap((step) => [`      - run: ${step}`, ...inDir(sub)]),
     "      - uses: tesna-dev/cli@v0",
-    "        with:",
-    "          token: ${{ secrets.TESNA_TOKEN }}",
+    ...(keyless ? [] : ["        with:", "          token: ${{ secrets.TESNA_TOKEN }}"]),
+    ...(keyless && (keyless.binding || sub) ? ["        with:"] : []),
+    ...(keyless?.binding ? [`          binding: ${JSON.stringify(keyless.binding)}`] : []),
     ...inDir(sub, "          "),
     "",
   ].join("\n");
+}
+
+export function ciMode(text: string) {
+  const code = text.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
+  return {
+    idToken: /^\s*id-token:\s*write\b/m.test(code),
+    binding: /^\s*binding:\s*\S/m.test(code) || /TESNA_BINDING|X-Tesna-Binding/i.test(code),
+    key: /^\s*token:\s*\S/m.test(code) || /TESNA_TOKEN/.test(code),
+  };
+}
+
+const KEY = /^(["']?)([\w.-]+)\1\s*:(?=\s|$)/;
+const USES = /^(\s*(?:- +)?)uses:\s*(?:"tesna-dev\/cli@[^"\s]*"|'tesna-dev\/cli@[^'\s]*'|tesna-dev\/cli@[^\s#"']*)\s*(?:#.*)?$/;
+const TESNA_USES = /^\s*(?:- +)?uses:\s*["']?tesna-dev\/cli@/;
+const BLOCK_HEADER = /^(\s*(?:- +)*)(?:["']?[\w.-]+["']?\s*:\s+)?[|>][+-]?\d?[+-]?\s*(?:#.*)?$/;
+const BINDING_ENTRY = /^(\s*)((?:"binding"|'binding'|binding)\s*:)(\s*)(.*)$/;
+const QUOTED = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')/;
+const indentOf = (line: string) => line.search(/\S/);
+const pad = (n: number) => " ".repeat(n);
+const noCr = (line: string) => line.replace(/\r$/, "");
+
+function liveLines(lines: string[]) {
+  let limit = -1;
+  return lines.map((line) => {
+    const blank = line.trim() === "";
+    const inside = limit >= 0 && (blank || indentOf(line) > limit);
+    if (!inside) limit = -1;
+    const live = !inside && !blank && !line.trim().startsWith("#");
+    const header = live ? BLOCK_HEADER.exec(line) : null;
+    if (header) limit = header[1].length;
+    return live;
+  });
+}
+
+type Step = { uses: number; col: number; indent: number; withAt?: number; bindings: number[] };
+
+function tesnaSteps(lines: string[]): Step[] | undefined {
+  const live = liveLines(lines);
+  const steps: Step[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!live[i] || !TESNA_USES.test(lines[i])) continue;
+    const head = USES.exec(lines[i]);
+    if (!head) return undefined;
+    const col = head[1].length;
+    let start = /- +$/.test(head[1]) ? i : -1;
+    for (let j = i - 1; j >= 0 && start < 0; j--) {
+      if (!live[j]) continue;
+      const dash = /^(\s*- +)/.exec(lines[j]);
+      if (dash && dash[1].length === col) start = j;
+      else if (indentOf(lines[j]) < col) return undefined;
+    }
+    if (start < 0) return undefined;
+    let end = lines.length;
+    for (let k = i + 1; k < lines.length; k++) {
+      if (live[k] && indentOf(lines[k]) < col) {
+        end = k;
+        break;
+      }
+    }
+    const entries: { at: number; key: string; rest: string }[] = [];
+    for (let l = start; l < end; l++) {
+      if (!live[l] || (l !== start && indentOf(lines[l]) > col)) continue;
+      const content = lines[l].slice(col);
+      const key = KEY.exec(content);
+      if (!key) return undefined;
+      entries.push({ at: l, key: key[2], rest: content.slice(key[0].length).trim() });
+    }
+    if (entries.filter((e) => e.key === "uses").length !== 1) return undefined;
+    const next = live.findIndex((on, k) => k > i && on);
+    if (next >= 0 && next < end && indentOf(lines[next]) > col) return undefined;
+    const step: Step = { uses: i, col, indent: col + 2, bindings: [] };
+    const withs = entries.filter((e) => e.key === "with");
+    if (withs.length > 1) return undefined;
+    if (withs.length) {
+      const [w] = withs;
+      if (w.rest !== "" && !w.rest.startsWith("#")) return undefined;
+      step.withAt = w.at;
+      let child = -1;
+      let last = "";
+      for (let l = w.at + 1; l < end; l++) {
+        if (!live[l]) continue;
+        const at = indentOf(lines[l]);
+        if (at <= col) break;
+        if (child < 0) {
+          child = at;
+          step.indent = at;
+        }
+        if (at < child) return undefined;
+        if (at > child) {
+          if (last === "binding") return undefined;
+          continue;
+        }
+        const key = KEY.exec(lines[l].slice(child));
+        if (!key) return undefined;
+        last = key[2];
+        if (last === "binding") step.bindings.push(l);
+      }
+    }
+    steps.push(step);
+  }
+  return steps;
+}
+
+function rewrite(line: string, value: string) {
+  const m = BINDING_ENTRY.exec(line);
+  if (!m) return undefined;
+  const [, lead, key, gap, rest] = m;
+  const quoted = QUOTED.exec(rest);
+  let current: string;
+  let tail: string;
+  if (quoted) {
+    current = quoted[0];
+    tail = rest.slice(current.length);
+  } else if (rest === "" || rest.startsWith("#")) {
+    current = "";
+    tail = rest;
+  } else if (/^[|>[{&*!%@`"']/.test(rest)) {
+    return undefined;
+  } else {
+    const plain = /^(.*?)(\s+#.*)?$/.exec(rest) as RegExpExecArray;
+    current = plain[1];
+    tail = plain[2] ?? "";
+    if (/:(\s|$)/.test(current)) return undefined;
+  }
+  if (!/^\s*(?:#.*)?$/.test(tail) || /\$\{\{|^["']?\$/.test(current)) return undefined;
+  return current === "" ? `${lead}${key}${gap || " "}${value}${tail ? ` ${tail}` : ""}` : `${lead}${key}${gap}${value}${tail}`;
+}
+
+const commentOf = (line: string) => /\s#.*$/.exec(line)?.[0] ?? "";
+
+function sound(before: string[], after: string[], value: string) {
+  const was = tesnaSteps(before.map(noCr));
+  const now = tesnaSteps(after.map(noCr));
+  if (!was || !now || was.length !== now.length) return false;
+  const holds = now.every((s) => {
+    if (s.bindings.length !== 1) return false;
+    const m = BINDING_ENTRY.exec(noCr(after[s.bindings[0]]));
+    return Boolean(m) && (m as RegExpExecArray)[4].startsWith(value) && /^\s*(?:#.*)?$/.test((m as RegExpExecArray)[4].slice(value.length));
+  });
+  if (!holds) return false;
+  let i = 0;
+  for (const line of after) {
+    const old = before[i];
+    if (line === old) i++;
+    else if (old !== undefined && BINDING_ENTRY.test(noCr(old)) && BINDING_ENTRY.test(noCr(line)) && (BINDING_ENTRY.exec(noCr(old)) as RegExpExecArray)[2] === (BINDING_ENTRY.exec(noCr(line)) as RegExpExecArray)[2] && commentOf(old) === commentOf(line)) i++;
+    else if (!/^\s*(?:with:|binding: ".*")\r?$/.test(line)) return false;
+  }
+  return i === before.length;
+}
+
+export function carriesBinding(text: string) {
+  const lines = text.split("\n").map(noCr);
+  return (tesnaSteps(lines) ?? []).some((s) => s.bindings.some((at) => /^\s*["']?binding["']?\s*:\s*[^\s#]/.test(lines[at])));
+}
+
+export function withBinding(text: string, binding: string) {
+  const value = JSON.stringify(binding);
+  const raw = text.split("\n");
+  const lines = raw.map(noCr);
+  const steps = tesnaSteps(lines);
+  if (!steps?.length) return undefined;
+  const out = [...raw];
+  const eol = text.includes("\r\n") ? "\r" : "";
+  for (const s of [...steps].reverse()) {
+    if (s.bindings.length > 1) return undefined;
+    if (s.bindings.length) {
+      const at = s.bindings[0];
+      const line = rewrite(lines[at], value);
+      if (line === undefined) return undefined;
+      out[at] = line + (raw[at].endsWith("\r") ? "\r" : "");
+      continue;
+    }
+    const anchor = s.withAt ?? s.uses;
+    const added = s.withAt === undefined ? [`${pad(s.col)}with:`, `${pad(s.col + 2)}binding: ${value}`] : [`${pad(s.indent)}binding: ${value}`];
+    const end = raw[anchor].endsWith("\r") ? "\r" : eol;
+    if (anchor === raw.length - 1 && end) return undefined;
+    out.splice(anchor + 1, 0, ...added.map((line) => line + end));
+  }
+  return sound(raw, out, value) ? out.join("\n") : undefined;
 }
