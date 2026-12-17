@@ -62,7 +62,7 @@ run while the working tree has untracked files.
 ## MCP Registry
 
 Held in the repository: `server.json` at the root. It describes the hosted endpoint
-`https://app.tesna.dev/api/v1/mcp` as a `streamable-http` remote under the name `dev.tesna/tesna`, version `0.8.1` (the package version; raise them together).
+`https://app.tesna.dev/api/v1/mcp` as a `streamable-http` remote under the name `dev.tesna/tesna`, version `0.9.0` (the package version; raise them together).
 The endpoint needs an agent token sent as `Authorization: Bearer <token>` (Settings > Agents in Tesna), so the file
 declares that header as required and secret. Without a token the endpoint answers 401.
 
