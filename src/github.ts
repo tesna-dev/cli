@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { artifactIdentifier, artifactTitle, renderHtmlReport } from "./html-report.ts";
+import { artifactIdentifier, renderHtmlReport } from "./html-report.ts";
 import { type Result, summaryMarkdown, tally } from "./prove.ts";
 
 export const marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
@@ -82,13 +82,12 @@ export async function publish(r: Result, env = process.env, sub = "") {
     await attempt("publish the pull request artifact", "pull-requests", () =>
       api(
         env,
-        "POST",
+        "PUT",
         `/repos/${repo}/pulls/${number}/artifacts/${encodeURIComponent(identifier)}`,
         {
-          title: artifactTitle(r, sub),
-          content_type: "text/html",
-          content: renderHtmlReport(r, { sub, env: env.TESNA_ENV || "Web" }),
-          commit_sha: r.commit,
+          type: "embedded_html",
+          body: renderHtmlReport(r, { sub, env: env.TESNA_ENV || "Web" }),
+          commit_oid: r.commit,
         },
         { "X-GitHub-Api-Version": "2026-03-10" },
       ),

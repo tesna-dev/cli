@@ -122,7 +122,7 @@ test("sets the commit status, creates the comment, and publishes the PR HTML art
       "POST /repos/acme/shop/statuses/abc1234def",
       "GET /repos/acme/shop/issues/7/comments?per_page=100&page=1",
       "POST /repos/acme/shop/issues/7/comments",
-      "POST /repos/acme/shop/pulls/7/artifacts/tesna-prove",
+      "PUT /repos/acme/shop/pulls/7/artifacts/tesna-prove",
     ]);
     assert.deepEqual(gh.calls[0].body, {
       state: "failure",
@@ -132,10 +132,9 @@ test("sets the commit status, creates the comment, and publishes the PR HTML art
     });
     assert.ok(String(gh.calls[2].body.body).startsWith(MARKER));
     assert.equal(gh.calls[3].headers["x-github-api-version"], "2026-03-10");
-    assert.equal(gh.calls[3].body.content_type, "text/html");
-    assert.equal(gh.calls[3].body.commit_sha, "abc1234def");
-    assert.match(String(gh.calls[3].body.title), /^Tesna prove · TES-1/);
-    assert.match(String(gh.calls[3].body.content), /^<!doctype html>/);
+    const { body, ...rest } = gh.calls[3].body;
+    assert.deepEqual(rest, { type: "embedded_html", commit_oid: "abc1234def" });
+    assert.match(String(body), /^<!doctype html>/);
   } finally {
     gh.server.close();
   }
@@ -173,7 +172,7 @@ test("in a monorepo each package gets its own status, comment, and PR artifact i
     assert.equal(gh.calls[2].method, "POST");
     assert.ok(String(gh.calls[2].body.body).startsWith("<!-- tesna-prove packages/web -->"));
     assert.equal(gh.calls[3].url, "/repos/acme/shop/pulls/7/artifacts/tesna-prove-packages-web");
-    assert.match(String(gh.calls[3].body.title), /^Tesna prove \(packages\/web\)/);
+    assert.match(String(gh.calls[3].body.body), /<title>Tesna prove \(packages\/web\)/);
   } finally {
     gh.server.close();
   }
@@ -198,7 +197,7 @@ test("a 404 from the PR artifacts endpoint only prints a warning and never throw
     await withEnv(gh.url, {}, async (env) => {
       out = await warnings(() => publish(result([v("proven")], true), env));
     });
-    assert.match(out, /couldn't publish the pull request artifact: POST \/repos\/acme\/shop\/pulls\/7\/artifacts\/tesna-prove answered 404/);
+    assert.match(out, /couldn't publish the pull request artifact: PUT \/repos\/acme\/shop\/pulls\/7\/artifacts\/tesna-prove answered 404/);
     assert.equal(gh.calls.length, 4);
   } finally {
     gh.server.close();

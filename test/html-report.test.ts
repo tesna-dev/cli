@@ -17,6 +17,8 @@ test("artifactIdentifier generates deterministic, monorepo-safe identifiers", ()
   assert.equal(artifactIdentifier(), "tesna-prove");
   assert.equal(artifactIdentifier("packages/web"), "tesna-prove-packages-web");
   assert.equal(artifactIdentifier("apps/Checkout API!"), "tesna-prove-apps-checkout-api");
+  assert.equal(artifactIdentifier("packages/web_"), "tesna-prove-packages-web");
+  assert.equal(artifactIdentifier(`${"a".repeat(51)}/web`), `tesna-prove-${"a".repeat(51)}`);
 });
 
 test("overallProof resolves worst-state precedence", () => {
@@ -48,7 +50,9 @@ test("renderHtmlReport outputs self-contained CSP-safe HTML with escaping and in
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(html, /Expected &lt;b&gt;25&lt;\/b&gt; got null/);
   assert.match(html, /tests\/&lt;evil&gt;\.spec\.ts/);
-  assert.match(html, /data-filter="proven"/);
+  assert.match(html, /<input type="radio" name="verdict" value="all" checked>All \(3\)/);
+  assert.match(html, /<input type="radio" name="verdict" value="proven">Proven \(1\)/);
+  assert.doesNotMatch(html, /<script/);
   assert.match(html, /Base ae7e554 → PR c83b763/);
   // Must remain strictly self-contained (no external asset URLs for CSP default-src 'none')
   assert.doesNotMatch(html, /https?:\/\//);

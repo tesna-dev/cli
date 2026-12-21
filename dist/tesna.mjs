@@ -1496,7 +1496,7 @@ import { readFileSync as readFileSync4 } from "node:fs";
 var esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 function artifactIdentifier(sub = "") {
   const clean = sub.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-  return clean ? `tesna-prove-${clean}`.slice(0, 64) : "tesna-prove";
+  return clean ? `tesna-prove-${clean}`.slice(0, 64).replace(/[._-]+$/, "") : "tesna-prove";
 }
 function artifactTitle(r, sub = "") {
   const t = tally(r.verdicts);
@@ -1606,14 +1606,16 @@ h1{font-size:18px;font-weight:700;letter-spacing:-.02em}
 .kpi-l{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .kpi-v{margin-top:4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:22px;font-weight:700}
 .filters{display:flex;flex-wrap:wrap;gap:6px}
-.fbtn{font:inherit;font-size:12px;font-weight:600;padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--soft);cursor:pointer}
-.fbtn[aria-pressed="true"]{border-color:var(--pass);color:var(--ink);background:var(--pass-bg)}
+.fbtn{position:relative;font:inherit;font-size:12px;font-weight:600;padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--soft);cursor:pointer}
+.fbtn input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.fbtn:has(:checked){border-color:var(--pass);color:var(--ink);background:var(--pass-bg)}
+.fbtn:has(:focus-visible){outline:2px solid var(--pass);outline-offset:2px}
+.wrap:has([value="proven"]:checked) tr[data-cat]:not([data-cat="proven"]),.wrap:has([value="guard"]:checked) tr[data-cat]:not([data-cat="guard"]),.wrap:has([value="problem"]:checked) tr[data-cat]:not([data-cat="problem"]){display:none}
 .panel{border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;padding:10px 14px;background:var(--surface);border-bottom:1px solid var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:none}
-tr[hidden]{display:none}
 .case-title{font-weight:600;color:var(--ink)}
 .case-sub{margin-top:3px;display:flex;flex-wrap:wrap;gap:8px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;color:var(--muted)}
 .story{color:var(--soft);font-weight:600}
@@ -1660,11 +1662,11 @@ tr[hidden]{display:none}
 
   ${assumedHtml}
 
-  <div class="filters" role="group" aria-label="Filter verdicts">
-    <button class="fbtn" type="button" data-filter="all" aria-pressed="true">All (${counts.all})</button>
-    <button class="fbtn" type="button" data-filter="proven" aria-pressed="false">Proven (${counts.proven})</button>
-    <button class="fbtn" type="button" data-filter="guard" aria-pressed="false">Guards (${counts.guard})</button>
-    <button class="fbtn" type="button" data-filter="problem" aria-pressed="false">Problems (${counts.problem})</button>
+  <div class="filters" role="radiogroup" aria-label="Filter verdicts">
+    <label class="fbtn"><input type="radio" name="verdict" value="all" checked>All (${counts.all})</label>
+    <label class="fbtn"><input type="radio" name="verdict" value="proven">Proven (${counts.proven})</label>
+    <label class="fbtn"><input type="radio" name="verdict" value="guard">Guards (${counts.guard})</label>
+    <label class="fbtn"><input type="radio" name="verdict" value="problem">Problems (${counts.problem})</label>
   </div>
 
   <div class="panel">
@@ -1683,17 +1685,6 @@ tr[hidden]{display:none}
     <span>Self-contained verification artifact · tesna.dev</span>
   </footer>
 </div>
-<script>
-document.querySelectorAll('.fbtn').forEach(function(btn){
-  btn.addEventListener('click',function(){
-    var f=btn.getAttribute('data-filter');
-    document.querySelectorAll('.fbtn').forEach(function(b){b.setAttribute('aria-pressed',String(b===btn));});
-    document.querySelectorAll('tbody tr').forEach(function(tr){
-      tr.hidden=f!=='all'&&tr.getAttribute('data-cat')!==f;
-    });
-  });
-});
-</script>
 </body>
 </html>`;
 }
@@ -1775,11 +1766,10 @@ async function publish(r, env = process.env, sub = "") {
   }
   if (env.TESNA_ARTIFACT !== "false") {
     const identifier = artifactIdentifier(sub);
-    await attempt("publish the pull request artifact", "pull-requests", () => api(env, "POST", `/repos/${repo}/pulls/${number}/artifacts/${encodeURIComponent(identifier)}`, {
-      title: artifactTitle(r, sub),
-      content_type: "text/html",
-      content: renderHtmlReport(r, { sub, env: env.TESNA_ENV || "Web" }),
-      commit_sha: r.commit
+    await attempt("publish the pull request artifact", "pull-requests", () => api(env, "PUT", `/repos/${repo}/pulls/${number}/artifacts/${encodeURIComponent(identifier)}`, {
+      type: "embedded_html",
+      body: renderHtmlReport(r, { sub, env: env.TESNA_ENV || "Web" }),
+      commit_oid: r.commit
     }, { "X-GitHub-Api-Version": "2026-03-10" }));
   }
 }
