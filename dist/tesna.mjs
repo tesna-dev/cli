@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 // package.json
 var package_default = {
   name: "@tesna-dev/cli",
-  version: "0.9.0",
+  version: "0.9.1",
   description: "Agree on the tests first, then prove each one fails before the change and passes after it",
   license: "MIT",
   type: "module",
