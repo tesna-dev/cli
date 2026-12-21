@@ -1,0 +1,41 @@
+name: Live artifact check
+on: pull_request
+permissions:
+  contents: read
+  statuses: write
+  pull-requests: write
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LIST: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/artifacts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: nohup node live/server.mjs > /dev/null 2>&1 &
+      - name: Released version
+        uses: tesna-dev/cli@v0
+        continue-on-error: true
+        with: { token: tsn_live_check, url: "http://127.0.0.1:4545", stories: DEMO-1, working-directory: live }
+      - name: Artifacts after the released version
+        run: gh api "$LIST" --jq '[.[] | {number, name, type, commit_oid, by:.creator.login}]'
+      - name: Fixed version
+        uses: ./
+        continue-on-error: true
+        with: { token: tsn_live_check, url: "http://127.0.0.1:4545", stories: DEMO-1, working-directory: live }
+      - name: Artifacts after the fixed version
+        run: gh api "$LIST" --jq '[.[] | {number, name, type, commit_oid, by:.creator.login}]'
+      - name: Fixed version again
+        uses: ./
+        continue-on-error: true
+        with: { token: tsn_live_check, url: "http://127.0.0.1:4545", stories: DEMO-1, working-directory: live }
+      - name: One artifact, two versions
+        run: |
+          n=$(gh api "$LIST" --jq '.[0].number')
+          gh api "$LIST/$n" --jq '{versions: (.versions|length), commit: .artifact.commit_oid}'

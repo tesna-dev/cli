@@ -1,3 +1,3 @@
 export function price(cents, code) {
-  return cents;
+  return code === "SAVE10" ? Math.round(cents * 0.9) : cents;
 }
