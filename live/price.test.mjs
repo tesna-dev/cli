@@ -13,3 +13,7 @@ test("demo-1.no-code keeps the price", () => {
 test("demo-1.never-negative is never below zero", () => {
   assert.ok(price(0, "SAVE10") >= 0);
 });
+
+test("demo-1.save10 rounds to whole cents", () => {
+  assert.equal(price(1999, "SAVE10"), 1799);
+});
