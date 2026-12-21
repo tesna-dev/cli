@@ -1,6 +1,6 @@
 {
   "name": "tesna",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Agree the test cases before the agent codes, then prove each one. Includes a Stop hook that sends Claude Code back up to three times when the story's tests do not pass",
   "author": {
     "name": "Tesna",
