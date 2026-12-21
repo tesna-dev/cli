@@ -1,0 +1,2 @@
+project: DEMO
+test: node --test --test-reporter=junit --test-reporter-destination={junit} {files}
