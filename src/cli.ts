@@ -473,7 +473,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     if (hookChange.text !== null) writes.push({ path: hookPath, text: hookChange.text });
     hookFile = { file: shown(hookPath), added: hookChange.text !== null, created: hookChange.added, replaced: hookChange.replaced, removed: hookChange.removed, custom: hookChange.custom, kept: hookChange.kept };
   }
-  const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
+  const sub = packagePath(process.cwd(), root);
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   const existingText = root && existingWorkflow ? ((await readText(join(root, existingWorkflow))) ?? "") : "";
   const existingMode = existingWorkflow ? ciMode(existingText) : undefined;
@@ -735,13 +735,14 @@ export function gitRoot() {
   }
 }
 
+const packagePath = (dir: string, root = gitRoot()) => (root ? relative(root, dir).split(sep).join("/") : "");
+
 export async function findConfig() {
   const root = gitRoot();
-  const sub = (dir: string) => (root ? relative(root, dir).split(sep).join("/") : "");
   for (let dir = process.cwd(); ; dir = dirname(dir)) {
     const text = await readText(join(dir, "tesna.yaml"));
-    if (text !== null) return { config: parseYaml(text), dir, sub: sub(dir) };
-    if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: sub(process.cwd()) };
+    if (text !== null) return { config: parseYaml(text), dir, sub: packagePath(dir, root) };
+    if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
 
@@ -950,8 +951,8 @@ async function prove(keys: string[], values: ProveValues, json: boolean) {
   try {
     return await proveWith(keys, values, json, live);
   } catch (e) {
-    const { sub } = await findConfig().catch(() => ({ sub: "" }));
-    await publishStopped(e instanceof Error ? e.message : String(e), process.env, sub);
+    const { dir } = await findConfig().catch(() => ({ dir: process.cwd() }));
+    await publishStopped(e instanceof Error ? e.message : String(e), process.env, packagePath(dir));
     throw e;
   } finally {
     live.stop();

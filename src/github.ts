@@ -69,8 +69,11 @@ async function setStatus(env: NodeJS.ProcessEnv, sub: string, commit: string, st
 
 export async function publishStopped(reason: string, env = process.env, sub = "") {
   const commit = prHeadSha(env);
-  const line = reason.match(/^(?:fatal|error): .+/m)?.[0] ?? reason.split("\n")[0];
-  if (commit) await setStatus(env, sub, commit, "error", clip(line.replace(/\w+:\/\/\S*[^\s.,;:)'"]/g, "[address]")));
+  if (!commit) return;
+  const own = env.TESNA_URL?.replace(/\/+$/, "");
+  const [line] = (own ? reason.replaceAll(own, "[address]") : reason).split("\n");
+  const shown = line.startsWith("Command failed: ") ? "A git command failed, so there is no result. The job log shows it." : line;
+  await setStatus(env, sub, commit, "error", clip(shown.replace(/\w+:\/\/\S*[^\s.,;:)'"`]/g, "[address]")));
 }
 
 export async function publish(r: Result, env = process.env, sub = "") {

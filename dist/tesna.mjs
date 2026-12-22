@@ -1758,10 +1758,13 @@ async function setStatus(env, sub, commit, state, description) {
 }
 async function publishStopped(reason, env = process.env, sub = "") {
   const commit = prHeadSha(env);
-  const line = reason.match(/^(?:fatal|error): .+/m)?.[0] ?? reason.split(`
-`)[0];
-  if (commit)
-    await setStatus(env, sub, commit, "error", clip(line.replace(/\w+:\/\/\S*[^\s.,;:)'"]/g, "[address]")));
+  if (!commit)
+    return;
+  const own = env.TESNA_URL?.replace(/\/+$/, "");
+  const [line] = (own ? reason.replaceAll(own, "[address]") : reason).split(`
+`);
+  const shown = line.startsWith("Command failed: ") ? "A git command failed, so there is no result. The job log shows it." : line;
+  await setStatus(env, sub, commit, "error", clip(shown.replace(/\w+:\/\/\S*[^\s.,;:)'"`]/g, "[address]")));
 }
 async function publish(r, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
@@ -2718,7 +2721,7 @@ test: ${runner.test}
       writes.push({ path: hookPath, text: hookChange.text });
     hookFile = { file: shown(hookPath), added: hookChange.text !== null, created: hookChange.added, replaced: hookChange.replaced, removed: hookChange.removed, custom: hookChange.custom, kept: hookChange.kept };
   }
-  const sub = root ? relative2(root, process.cwd()).split(sep).join("/") : "";
+  const sub = packagePath(process.cwd(), root);
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   const existingText = root && existingWorkflow ? await readText(join8(root, existingWorkflow)) ?? "" : "";
   const existingMode = existingWorkflow ? ciMode(existingText) : undefined;
@@ -2979,15 +2982,15 @@ function gitRoot() {
     return null;
   }
 }
+var packagePath = (dir2, root = gitRoot()) => root ? relative2(root, dir2).split(sep).join("/") : "";
 async function findConfig() {
   const root = gitRoot();
-  const sub = (dir2) => root ? relative2(root, dir2).split(sep).join("/") : "";
   for (let dir2 = process.cwd();; dir2 = dirname5(dir2)) {
     const text = await readText(join8(dir2, "tesna.yaml"));
     if (text !== null)
-      return { config: parseYaml(text), dir: dir2, sub: sub(dir2) };
+      return { config: parseYaml(text), dir: dir2, sub: packagePath(dir2, root) };
     if (dir2 === root || dirname5(dir2) === dir2)
-      return { config: parseYaml(""), dir: process.cwd(), sub: sub(process.cwd()) };
+      return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
 async function projectFromYaml() {
@@ -3218,8 +3221,8 @@ async function prove(keys, values, json) {
   try {
     return await proveWith(keys, values, json, live);
   } catch (e) {
-    const { sub } = await findConfig().catch(() => ({ sub: "" }));
-    await publishStopped(e instanceof Error ? e.message : String(e), process.env, sub);
+    const { dir: dir2 } = await findConfig().catch(() => ({ dir: process.cwd() }));
+    await publishStopped(e instanceof Error ? e.message : String(e), process.env, packagePath(dir2));
     throw e;
   } finally {
     live.stop();

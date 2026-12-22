@@ -450,6 +450,8 @@ test("on a pull request, a prove that stops early sets the commit status to erro
     Object.assign(process.env, github);
     try {
       await stderrOf(() => assert.rejects(run(["prove"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /^No story to prove/.test(e.message)));
+      process.env.TESNA_URL = "me:s3cret@tesna.invalid";
+      await assert.rejects(run(["prove"]), (e: { code: number; message: string }) => e.code === EXIT.unreachable && e.message.startsWith("Can't reach Tesna at me:s3cret@tesna.invalid."));
       await mkdir(join(dir, "packages/web"), { recursive: true });
       process.chdir(join(dir, "packages/web"));
       await writeFile("tesna.yaml", "project: TES\n");
@@ -459,16 +461,18 @@ test("on a pull request, a prove that stops early sets the commit status to erro
       await assert.rejects(run(["prove"]), /No project\. Run `tesna init` first\./);
     } finally {
       for (const key of Object.keys(github)) delete process.env[key];
+      process.env.TESNA_URL = github.GITHUB_API_URL;
       await rm(dirname(event), { recursive: true, force: true });
     }
     const posted = proveRequests.filter((r) => r.url?.startsWith("/repos/"));
-    assert.deepEqual(posted.map((r) => `${r.method} ${r.url}`), Array(3).fill("POST /repos/acme/shop/statuses/abc1234def"));
+    assert.deepEqual(posted.map((r) => `${r.method} ${r.url}`), Array(4).fill("POST /repos/acme/shop/statuses/abc1234def"));
     assert.deepEqual(JSON.parse(posted[0].body), {
       state: "error",
       context: "Tesna prove",
       description: "No story to prove. Pass keys (tesna prove TES-12), or name the story in the branch or a commit.",
     });
     assert.deepEqual(posted.slice(1).map((r) => JSON.parse(r.body)).map((b) => [b.context, b.description.split(". ")[0]]), [
+      ["Tesna prove", "Can't reach Tesna at [address]"],
       ["Tesna prove (packages/web)", "tesna.yaml has no test command"],
       ["Tesna prove (packages/web)", "No project"],
     ]);

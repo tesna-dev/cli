@@ -180,19 +180,23 @@ test("a run that stops before it has verdicts sets the status to error with the 
   }
 });
 
-test("the public status of a stopped run hides every address, and shows what git said instead of the command", async () => {
+test("the public status of a stopped run hides every address, however TESNA_URL is written, and says only that git failed", async () => {
   const gh = await fakeGitHub();
-  const shown = async (reason: string) => {
-    await withEnv(gh.url, { GITHUB_EVENT_NAME: "pull_request" }, (env) => publishStopped(reason, env));
+  const shown = async (reason: string, TESNA_URL = "") => {
+    await withEnv(gh.url, { GITHUB_EVENT_NAME: "pull_request", TESNA_URL }, (env) => publishStopped(reason, env));
     return gh.calls.at(-1)!.body.description;
   };
+  const unreachable = (url: string) => `Can't reach Tesna at ${url}. Keep working; try again later.`;
   try {
-    assert.equal(await shown("Can't reach Tesna at https://me:s3cr(e)t@tesna.corp:8443/x. Keep working; try again later."), "Can't reach Tesna at [address]. Keep working; try again later.");
+    for (const url of ["https://me:s3cr(e)t@tesna.corp:8443/x", "https://me:s3 cret@tesna.corp", "me:s3cret@tesna.corp", "me:s3cret@tesna.corp\n", "https:/me:s3cret@tesna.corp", "//me:s3cret@tesna.corp", "tesna.corp:8443", "10.0.0.7"]) {
+      assert.equal(await shown(unreachable(url), `${url}//`), unreachable("[address]"));
+    }
+    assert.equal(await shown(unreachable("https://me:s3cr(e)t@tesna.corp:8443/x")), unreachable("[address]"));
     assert.equal(await shown("Tesna answered with a redirect to another address (http://10.0.0.7). The CLI stopped."), "Tesna answered with a redirect to another address ([address]). The CLI stopped.");
-    assert.equal(
-      await shown("Command failed: git -c core.quotePath=false fetch --no-tags origin main\nremote: denied\nfatal: unable to access 'https://x-access-token:ghs_1@github.com/acme/shop/': The requested URL returned error: 403\n"),
-      "fatal: unable to access '[address]': The requested URL returned error: 403",
-    );
+    assert.equal(await shown("`npm ci --registry https://me:s3cret@npm.corp/x` failed with exit code 1 in a clean checkout of 2296f3c."), "`npm ci --registry [address]` failed with exit code 1 in a clean checkout of 2296f3c.");
+    for (const said of ["", "fatal: unable to access 'https://x:s3cret@git.corp/shop/': Could not resolve host: git.corp\n"]) {
+      assert.equal(await shown(`Command failed: git -c core.quotePath=false merge-base main 5483cf5\n${said}`), "A git command failed, so there is no result. The job log shows it.");
+    }
   } finally {
     gh.server.close();
   }
