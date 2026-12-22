@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { commentBody, marker, publish, statusDescription } from "../src/github.ts";
+import { commentBody, marker, publish, publishStopped, statusDescription } from "../src/github.ts";
 
 const MARKER = marker();
 import type { Result, Verdict } from "../src/prove.ts";
@@ -28,9 +28,14 @@ test("the status description counts only agreed tests and says how many are assu
   const assumed = (verdict: Verdict["verdict"]): Verdict => ({ ...v(verdict), assumed: true });
   assert.equal(statusDescription(result([v("proven"), assumed("proven")])), "1 of 1 agreed tests proven: failed before, pass after · 1 assumed, not agreed yet");
   assert.equal(statusDescription(result([v("proven"), v("fails"), assumed("fails"), assumed("proven")])), "1 of 2 agreed tests proven · 2 assumed, not agreed yet · 2 fail");
-  assert.equal(statusDescription(result([assumed("proven"), assumed("proven")])), "No agreed tests yet · 2 assumed, not agreed yet");
-  assert.equal(statusDescription(result([v("guard"), assumed("proven")])), "No agreed tests to prove yet · 1 assumed, not agreed yet · 1 guard still passes");
+  assert.equal(statusDescription(result([assumed("proven"), assumed("proven")])), "No agreed tests yet · 2 assumed, not agreed yet · agree TES-1 in Tesna, then run this again");
+  assert.equal(statusDescription(result([v("guard"), assumed("proven")])), "No agreed tests to prove yet · 1 assumed, not agreed yet · agree TES-1 in Tesna, then run this again · 1 guard still passes");
   assert.equal(statusDescription(result([v("guard"), assumed("fails")])), "No agreed tests to prove yet · 1 assumed, not agreed yet · 1 fails · 1 guard still passes");
+});
+
+test("a story that rests on assumed test cases alone never reads as success in the status, even next to a proven one", () => {
+  const other: Verdict = { ...v("proven"), story: "TES-2", assumed: true };
+  assert.equal(statusDescription(result([v("proven"), other])), "1 of 1 agreed tests proven · 1 assumed, not agreed yet · agree TES-2 in Tesna, then run this again");
 });
 
 test("a failing assumed test case never reads as success in the status", () => {
@@ -58,7 +63,7 @@ test("the comment's headline names what is red when the red test case is assumed
   assert.match(failing, /^<!-- tesna-prove -->\n### Tesna prove · 2 of 2 agreed test cases proven · 1 assumed, not agreed yet · 1 fails\n/);
   assert.match(commentBody(result([v("proven", "a"), assumed("proven", "b")])), /· 1 assumed, not agreed yet\n/);
   const two = commentBody({ ...result([assumed("proven", "a"), assumed("fails", "b", "TES-2")]), stories: ["TES-1", "TES-2"] });
-  assert.match(two, /Once a person says they are right: `tesna agree TES-1` or `tesna agree TES-2`\n/);
+  assert.match(two, /TES-1 and TES-2 have no agreed test case to prove, so prove does not pass\. Once a person says they are right: `tesna agree TES-1` or `tesna agree TES-2`, then run prove again\n/);
 });
 
 test("the comment carries the marker, the verdict table, the flags and a link", () => {
@@ -145,6 +150,31 @@ test("a passing run sets a success status", async () => {
   try {
     await withEnv(gh.url, {}, (env) => publish(result([v("proven")], true), env));
     assert.equal(gh.calls[0].body.state, "success");
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("a run that stops before it has verdicts sets the status to error with the first line of the reason, and nothing else", async () => {
+  const gh = await fakeGitHub();
+  const stopped = (extra: Record<string, string>, reason = "No story to prove. Name one.", sub?: string) => withEnv(gh.url, { GITHUB_EVENT_NAME: "pull_request", ...extra }, (env) => publishStopped(reason, env, sub));
+  try {
+    await stopped({ GITHUB_EVENT_NAME: "push" });
+    await stopped({ TESNA_STATUS: "false" });
+    await stopped({ TESNA_GITHUB_TOKEN: "" });
+    await stopped({ GITHUB_EVENT_PATH: "/nonexistent.json" });
+    assert.equal(gh.calls.length, 0);
+    await stopped({}, "tesna.yaml has no test command. Run `tesna init`.\n  test: npx vitest run");
+    await stopped({}, "x".repeat(300), "packages/web");
+    assert.deepEqual(gh.calls.map((c) => `${c.method} ${c.url}`), ["POST /repos/acme/shop/statuses/abc1234def", "POST /repos/acme/shop/statuses/abc1234def"]);
+    assert.deepEqual(gh.calls[0].body, {
+      state: "error",
+      context: "Tesna prove",
+      description: "tesna.yaml has no test command. Run `tesna init`.",
+      target_url: "https://github.com/acme/shop/actions/runs/555",
+    });
+    assert.equal(gh.calls[1].body.context, "Tesna prove (packages/web)");
+    assert.equal(String(gh.calls[1].body.description).length, 140);
   } finally {
     gh.server.close();
   }

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { EXIT, run } from "../src/cli.ts";
 import { statusDescription } from "../src/github.ts";
-import { type Case, type Facts, isOk, judge, type Kind, type Outcome, parseJUnit, RERUNS, rulesFor, settle, summaryMarkdown, type Verdict, withFailures } from "../src/prove.ts";
+import { type Case, type Facts, isOk, judge, type Kind, type Outcome, parseJUnit, passes, RERUNS, rulesFor, settle, summaryMarkdown, type Verdict, withFailures } from "../src/prove.ts";
 import { renderReport } from "../src/report.ts";
 
 for (const key of Object.keys(process.env)) if (key.startsWith("GITHUB_")) delete process.env[key];
@@ -262,7 +262,11 @@ function assumedCounterexamples() {
     const assumed = cases.length - agreed.length;
     const guards = agreed.filter((c) => c.verdict === "guard").length;
     const red = cases.filter((c) => !["proven", "guard"].includes(c.verdict)).length;
-    const { terminal, markdown, status } = summariesOf(cases);
+    const waiting = ["TES-1", "TES-2"].filter((_, s) => {
+      const own = cases.filter((_, i) => i % 2 === s);
+      return own.some((c) => c.assumed) && !own.some((c) => !c.assumed && c.verdict !== "guard");
+    });
+    const { verdicts, terminal, markdown, status } = summariesOf(cases);
     const out = (what: string) => found.push(`${at}: ${what}`);
     for (const [name, text, lists] of [["terminal", terminal, true], ["comment", markdown, Boolean(assumed)], ["status", status, true]] as const) {
       const said = { proven: count(text, /(\d+) of \d+ /), total: count(text, /\d+ of (\d+) /), assumed: count(text, /(\d+) (?:test cases? (?:is|are) )?assumed/), guards: count(text, /(\d+) guards? still pass/) };
@@ -277,13 +281,22 @@ function assumedCounterexamples() {
       if (!assumed && /assumed/.test(text)) out(`the ${name} says assumed when none is`);
     }
     const head = markdown.split("\n")[0];
-    if (red) {
+    if (passes(verdicts) !== (!red && !waiting.length)) out(`the run ${red || waiting.length ? "passes" : "does not pass"}, with ${red} test cases that are red and ${waiting.length} stories that rest on assumed test cases alone`);
+    if (red || waiting.length) {
       if (/failed before, pass after/.test(status)) out("the status says failed before, pass after on a run that is red");
       if (assumed && /failed before your change, pass with it/.test(terminal)) out("the terminal says failed before your change, pass with it on a run that is red");
+    }
+    for (const [name, text] of [["terminal", terminal], ["comment", markdown]] as const) {
+      const named = text.match(/yet\. (.*) ha(?:s|ve) no agreed test case to prove, so prove does not pass\./)?.[1].split(" and ").sort().join() ?? "";
+      if (named !== waiting.join()) out(`the ${name} names "${named}" as resting on assumed test cases alone, it is "${waiting.join()}"`);
+    }
+    const toAgree = status.match(/agree (.*) in Tesna, then run this again/)?.[1].split(", ").sort().join() ?? "";
+    if (toAgree !== (red ? "" : waiting.join())) out(`the status says to agree "${toAgree}", it is "${red ? "" : waiting.join()}"`);
+    if (red) {
       if (!/\nNext:\n/.test(terminal)) out("the terminal has no Next: advice on a run that is red");
       const inHead = [...head.matchAll(/(\d+) (?:proves? nothing|flaky|fails?|tests? didn't run(?: before)?|not automated)/g)].reduce((sum, m) => sum + Number(m[1]), 0);
       if (assumed && inHead !== red) out(`the comment's headline names ${inHead} of the ${red} test cases that are red`);
-    } else if (total && !/failed before, pass after/.test(status)) out("the status does not say failed before, pass after on a run that is green");
+    } else if (total && !waiting.length && !/failed before, pass after/.test(status)) out("the status does not say failed before, pass after on a run that is green");
     for (const [name, text] of [["comment", markdown], ["status", status]] as const) if (/No agreed test(?:s| cases) yet/.test(text) !== Boolean(assumed && !agreed.length)) out(`the ${name} ${agreed.length ? "says no test case is agreed" : "does not say no test case is agreed"} when ${agreed.length} are`);
     for (const span of markdown.match(/`[^`]*`/g) ?? []) if ((span.match(/tesna agree/g) ?? []).length > 1) out(`the comment puts two agree commands in one code span: ${span}`);
     const stories = [...new Set(cases.flatMap((c, i) => (c.assumed ? [i % 2 ? "TES-2" : "TES-1"] : [])))];
@@ -344,6 +357,9 @@ const STORIES: Record<string, { before: Side; after: Side; guard: boolean; keyle
   "TES-8": [{ before: "failed", after: "passed", guard: false }, { before: "missing", after: "missing", guard: false, keyless: true, assumed: true }],
   "TES-9": everyRerun().map((again) => ({ before: "failed", after: "passed", guard: false, again })),
   "TES-10": [{ before: "failed", after: "passed", guard: false }],
+  "TES-11": [{ before: "passed", after: "passed", guard: true }, { before: "failed", after: "passed", guard: false, assumed: true }],
+  "TES-12": [{ before: "failed", after: "passed", guard: false }, { before: "failed", after: "passed", guard: false, assumed: true }, { before: "passed", after: "passed", guard: true, assumed: true }],
+  "TES-13": [{ before: "passed", after: "passed", guard: true }],
 };
 
 const SILENT = new Set(["TES-10"]);
@@ -438,7 +454,7 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
         wrong.push(`${story}: prove --json printed no verdicts (exit ${code})`);
         continue;
       }
-      const shouldPass = verdicts.every((v) => OK.includes(v.verdict));
+      const shouldPass = verdicts.every((v) => OK.includes(v.verdict)) && (verdicts.some((v) => !v.assumed && v.verdict === "proven") || !verdicts.some((v) => v.assumed));
       if ((code === EXIT.ok) !== shouldPass) wrong.push(`${story}: the verdicts are ${verdicts.map((v) => v.verdict).join(", ")} and prove exited ${code}`);
       const verdictOf = new Map(verdicts.map((v) => [v.test_key, v]));
       verdicts.forEach((v, i) => {
@@ -462,6 +478,13 @@ test("prove uploads a passed status only for an OK verdict, and exits 0 only whe
         const want = sameBefore && sameAfter ? "proven" : "flaky";
         if (verdicts[i].verdict !== want) wrong.push(`${story}: the base ran ${[c.before, ...c.again.before].join(", ")} and the head ${[c.after, ...c.again.after].join(", ")}, the verdict is ${verdicts[i].verdict}, not ${want}`);
       });
+    }
+    acceptsFlaky = true;
+    process.env.SILENT = "";
+    for (const [stories, passed] of [[["TES-2", "TES-12"], true], [["TES-2", "TES-6"], false], [["TES-11", "TES-2"], false]] as const) {
+      for (const name of ["before", "after"]) await rm(join(counts, name), { force: true });
+      const { code } = await capture(() => run(["prove", ...stories, "--json"]));
+      if ((code === EXIT.ok) !== passed) wrong.push(`${stories.join(" with ")}: prove exited ${code}, it should ${passed ? "" : "not "}pass`);
     }
     if (wrong.length) assert.fail(`${wrong.length} counterexamples:\n${wrong.map((w) => `- ${w}`).join("\n")}`);
   } finally {

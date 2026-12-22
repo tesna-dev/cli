@@ -58,6 +58,15 @@ test("renderHtmlReport outputs self-contained CSP-safe HTML with escaping and in
   assert.doesNotMatch(html, /https?:\/\//);
 });
 
+test("a report whose test cases are only assumed never says proven at the top", () => {
+  const report = (verdicts: Verdict[]) => renderHtmlReport({ commit: "c83b763a1b2c", stories: ["CHE-1"], verdicts }).match(/<header[\s\S]*<\/header>/)![0];
+  const assumed = report([verdict("proven", { assumed: true })]);
+  assert.match(assumed, /<span class="chip warn">not agreed yet<\/span>/);
+  assert.match(assumed, /<span>No agreed tests to prove yet<\/span>/);
+  assert.match(report([verdict("proven", { assumed: true }), verdict("fails", { assumed: true })]), /<span class="chip fail">fails<\/span>/);
+  assert.match(report([verdict("proven"), verdict("proven", { assumed: true })]), /<span class="chip pass">Proven<\/span>/);
+});
+
 test("artifactTitle summarizes stories and ratio within 140 chars", () => {
   const title = artifactTitle({
     commit: "c83b763",

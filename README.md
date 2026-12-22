@@ -119,6 +119,11 @@ still exits `1` when it is not proven, but the "agreed tests proven" counts leav
 still named as a problem, with its advice, so a red check never reads as full success. A person agrees them in
 Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those verdicts with `"assumed": true`.
 
+Assumed test cases are never enough to pass. A story that has any also needs at least one agreed test case that is
+proven; an agreed guard is not enough, because it only shows that nothing broke. Until then `prove` exits `1`, and
+the report, the comment and the commit status say which story to agree. Agree it, then run `prove` again (in CI, run
+the job again).
+
 Before it calls a test case proven, `prove` runs the test files that hold that case two more times on each side, in
 the same checkouts. It runs again the test files your branch changed, the ones the first run used, or, when the branch
 changed no test file, the files among those your `tests:` glob matches that hold the test key or title. A proven row shows the counts (`failed 3/3 → passed 3/3`). If
@@ -134,8 +139,8 @@ may sit inside a `describe` block, but a key that is only in the `describe` name
 `tesna story TES-12` lists the keys. Every test that carries the key counts, and a failing one decides. A key you
 typed by hand in Tesna that does not look like `tes-12.some-words` matches only a test named exactly that. Without
 story keys on the command line, `prove` takes them from the branch name and the commit messages since the base. It
-exits `0` only when every test case is proven or is a guard that still passes; a test case with no test counts as
-not proven.
+exits `0` only when every test case is proven or is a guard that still passes, and no story rests on assumed test
+cases alone; a test case with no test counts as not proven.
 
 Known limits: `prove` runs the test files your branch changed, so a test case whose test lives in a file the branch
 did not touch (a story split over several pull requests, for example) is reported as "didn't run". Test runners read
@@ -340,7 +345,8 @@ address, and keyless CI refuses plain http to any host but this machine.
 
 The action fetches the history it needs, proves the stories named in the branch and commits (or pass
 `stories: TES-12 TES-14`), uploads the results for the pull request's head commit and writes a table of verdicts
-to the job summary. The step fails unless every test case is proven or is a guard that still passes. Other inputs:
+to the job summary. The step fails unless every test case is proven or is a guard that still passes, and when a story
+has only assumed test cases to prove. Other inputs:
 `token` (a CI key; leave it out for keyless CI), `binding`, `working-directory` (where `tesna.yaml` is), `base`, `env` and `url`. Outputs: `proven`, `total` (test cases that
 have to be proven), `assumed` (how many of the test cases nobody has agreed yet), `guards`, `uploaded`, `commit`.
 
@@ -348,7 +354,8 @@ On a pull request the action also:
 
 - sets a commit status named `Tesna prove` on the head commit (success or failure, for example
   `3 of 5 agreed tests proven · 1 proves nothing · 1 fails`) that links to the workflow run, so you can require it in
-  branch protection;
+  branch protection. A run that stops before it has verdicts (no story named in the branch or commits, a story Tesna
+  does not know, Tesna out of reach, an install that fails) sets it to error with the reason;
 - writes one pull request comment with the same table as the job summary, and updates that comment in place on
   later runs instead of adding new ones.
 
@@ -357,8 +364,8 @@ Both use the `github-token` input (default `${{ github.token }}`), which needs `
 token lacks a permission (pull requests from forks only get a read-only token), the step prints a warning and
 carries on: posting to GitHub never changes whether the step passes.
 
-When every test case of a story is proven on a commit, Tesna moves the story to In QA, or to Done once that
-commit is merged into your default branch.
+When a story passes by the same rule on a commit, Tesna moves the story to In QA, or to Done once that commit is
+merged into your default branch.
 
 In a monorepo, put `tesna.yaml` in the package; `prove` runs the test command there and matches test files
 relative to it. Each package gets its own status (`Tesna prove (packages/web)`) and its own comment.

@@ -112,7 +112,7 @@ test("assumed test cases are marked and left out of the agreed count, and the su
       "  · not automated (assumed)  Receipt shows the card",
       "",
       "No agreed tests to prove yet.",
-      "2 test cases are assumed: nobody has agreed them yet. Once a person says they are right: tesna agree TES-12 or tesna agree TES-14",
+      "2 test cases are assumed: nobody has agreed them yet. TES-12 and TES-14 have no agreed test case to prove, so prove does not pass. Once a person says they are right: tesna agree TES-12 or tesna agree TES-14, then run prove again",
       "",
       "Next:",
       "  1 not automated: write the test, then run tesna link <TEST_KEY> <file>",
@@ -143,7 +143,13 @@ test("a failing assumed test case is named in the summary with its advice, and t
   assert.match(out, /2 of 2 agreed tests proven: failed before your change, pass with it\./);
   assert.doesNotMatch(out, /Next:/);
   const guard = renderReport({ ...proven, verdicts: [v("Keeps the total", "guard", "passed", "passed"), assumed("proven", "Covers an empty order", "failed", "passed")] }, { color: false, width: 100 });
-  assert.match(guard, /\nNo agreed tests to prove yet\.\n1 test case is assumed: .*\n1 guard still passes\.$/);
+  assert.match(guard, /\nNo agreed tests to prove yet\.\n1 test case is assumed: .* TES-12 has no agreed test case to prove, so prove does not pass\. .*, then run prove again\n1 guard still passes\.$/);
+});
+
+test("a story that rests on assumed test cases alone is named, even when another story is proven", () => {
+  const other = { ...v("Receipt shows the card", "proven", "failed", "passed", { assumed: true }), story: "TES-14" };
+  const out = renderReport({ ...proven, stories: ["TES-12", "TES-14"], verdicts: [...proven.verdicts, other] }, { color: false, width: 100 });
+  assert.match(out, /\n2 of 2 agreed tests proven\.\n1 test case is assumed: nobody has agreed it yet\. TES-14 has no agreed test case to prove, so prove does not pass\. Once a person says it is right: tesna agree TES-14, then run prove again$/);
 });
 
 test("colour comes only with a terminal and never with NO_COLOR", () => {

@@ -104,7 +104,7 @@ export function renderReport(r: Result, { color, width }: { color: boolean; widt
     lines.push("", paint(flagsTitle(r.flags), 1));
     for (const f of r.flags) lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
   }
-  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.problems.length && t.assumed ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
+  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${(t.problems.length && t.assumed) || t.unagreed.length ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
   if (t.assumed) lines.push(assumedNote(t));
   if (t.guard) lines.push(`${t.guard}.`);
   if (r.notes?.length) lines.push("", ...r.notes);

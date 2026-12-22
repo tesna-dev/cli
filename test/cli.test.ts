@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
 import { AGENTS_SECTION, EXIT, run, withAgentsSection } from "../src/cli.ts";
 
@@ -318,7 +318,7 @@ test("prove points to init when there is no test command", async () => {
   });
 });
 
-const proveRequests: { method?: string; url?: string; headers: IncomingHttpHeaders }[] = [];
+const proveRequests: { method?: string; url?: string; headers: IncomingHttpHeaders; body: string }[] = [];
 type UploadedArtifact = { url: string; identifier: string; title?: string; kind: string; body: string; commit_sha?: string; proof?: string; environment?: string };
 
 async function provedRepo(
@@ -336,8 +336,9 @@ async function provedRepo(
     let sent = "";
     req.on("data", (c) => (sent += c));
     req.on("end", () => {
-      proveRequests.push({ method: req.method, url: req.url, headers: req.headers });
+      proveRequests.push({ method: req.method, url: req.url, headers: req.headers, body: sent });
       res.writeHead(200, { "content-type": "application/json" });
+      if (req.url?.startsWith("/repos/")) return res.end("{}");
       if (req.method === "POST" && req.url?.endsWith("/artifacts")) {
         artifacts.push({ url: req.url, ...JSON.parse(sent) });
         return res.end(JSON.stringify({ artifact_id: "art-1", replaced: false }));
@@ -433,6 +434,31 @@ test("prove reports phases on stderr, groups results by story and hides the runn
     assert.match(out, /2 of 4 agreed tests proven: failed before your change, pass with it\.\n1 guard still passes\.\n\nNext:\n/);
     assert.match(out, /Results are recorded when this runs in CI/);
     assert.doesNotMatch(out, /# tests|ok 1|TAP/);
+  });
+});
+
+test("on a pull request that names no story, prove sets the commit status to error with the reason and still exits 2", async () => {
+  await provedRepo(async (dir) => {
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
+    git("checkout", "-q", "-b", "docs", "main");
+    git("commit", "-q", "--allow-empty", "-m", "Fix a typo");
+    const event = join(await mkdtemp(join(tmpdir(), "tesna-event-")), "event.json");
+    await writeFile(event, JSON.stringify({ pull_request: { number: 7, head: { sha: "abc1234def" } } }));
+    const github = { GITHUB_API_URL: process.env.TESNA_URL!, GITHUB_REPOSITORY: "acme/shop", GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: event, TESNA_GITHUB_TOKEN: "ghs_test" };
+    Object.assign(process.env, github);
+    try {
+      await stderrOf(() => assert.rejects(run(["prove"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /^No story to prove/.test(e.message)));
+    } finally {
+      for (const key of Object.keys(github)) delete process.env[key];
+      await rm(dirname(event), { recursive: true, force: true });
+    }
+    const posted = proveRequests.filter((r) => r.url?.startsWith("/repos/"));
+    assert.deepEqual(posted.map((r) => `${r.method} ${r.url}`), ["POST /repos/acme/shop/statuses/abc1234def"]);
+    assert.deepEqual(JSON.parse(posted[0].body), {
+      state: "error",
+      context: "Tesna prove",
+      description: "No story to prove. Pass keys (tesna prove TES-12), or name the story in the branch or a commit.",
+    });
   });
 });
 

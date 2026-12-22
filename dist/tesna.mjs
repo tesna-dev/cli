@@ -685,10 +685,12 @@ function tally(verdicts) {
     problems: PROBLEMS.filter((k) => n(verdicts, k)).map((kind) => ({ kind, count: n(verdicts, kind), text: text(kind, n(verdicts, kind)) })),
     agreed: agreed.length,
     assumed: assumed.length,
-    agree: [...new Set(assumed.map((v) => v.story))].map((s) => `tesna agree ${s}`)
+    agree: [...new Set(assumed.map((v) => v.story))].map((s) => `tesna agree ${s}`),
+    unagreed: [...new Set(assumed.map((v) => v.story))].filter((s) => !agreed.some((v) => v.story === s && v.verdict !== "guard"))
   };
 }
-var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
+var passes = (verdicts) => verdicts.length > 0 && verdicts.every(isOk) && !tally(verdicts).unagreed.length;
+var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. ${t.unagreed.length ? `${t.unagreed.join(" and ")} ${t.unagreed.length === 1 ? "has" : "have"} no agreed test case to prove, so prove does not pass. ` : ""}Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}${t.unagreed.length ? ", then run prove again" : ""}`;
 var flagsTitle = (flags) => flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look";
 function summaryMarkdown(r) {
   const t = tally(r.verdicts);
@@ -1552,7 +1554,8 @@ function verdictChip(v) {
 function renderHtmlReport(r, options = {}) {
   const t = tally(r.verdicts);
   const overall = overallProof(r.verdicts);
-  const ok = Boolean(r.ok ?? (r.verdicts.length > 0 && r.verdicts.every(isOk)));
+  const ok = r.ok ?? passes(r.verdicts);
+  const state = ok ? "Proven" : t.unagreed.length && !t.problems.length ? "not agreed yet" : overall.replaceAll("_", " ");
   const sub = options.sub ?? "";
   const envName = options.env ?? "Web";
   const headShort = r.commit.slice(0, 7);
@@ -1641,14 +1644,14 @@ tr:last-child td{border-bottom:none}
     <div>
       <div class="h-row">
         <h1>Tesna prove${sub ? ` · ${esc(sub)}` : ""}${r.stories.length ? ` · ${esc(r.stories.join(", "))}` : ""}</h1>
-        <span class="chip ${ok ? "pass" : overall === "fails" ? "fail" : "warn"}">${ok ? "Proven" : esc(overall.replaceAll("_", " "))}</span>
+        <span class="chip ${ok ? "pass" : overall === "fails" ? "fail" : "warn"}">${esc(state)}</span>
       </div>
       <div class="meta">
         <span>${baseShort ? `Base ${esc(baseShort)} → ` : ""}PR ${esc(headShort)}</span>
         <span>·</span>
         <span>${esc(envName)}</span>
         <span>·</span>
-        <span>${t.proven} of ${t.total} agreed tests proven${t.guard ? ` · ${esc(t.guard)}` : ""}</span>
+        <span>${t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven` : "No agreed tests to prove yet"}${t.guard ? ` · ${esc(t.guard)}` : ""}</span>
       </div>
     </div>
   </header>
@@ -1691,11 +1694,12 @@ tr:last-child td{border-bottom:none}
 
 // src/github.ts
 var marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
+var clip = (text) => text.length > 140 ? `${text.slice(0, 139)}…` : text;
 function statusDescription(r) {
   const t = tally(r.verdicts);
-  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && !t.problems.length ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
-  const text = `${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
-  return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && passes(r.verdicts) ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
+  const agree = !t.problems.length && t.unagreed.length && `agree ${t.unagreed.join(", ")} in Tesna, then run this again`;
+  return clip(`${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, agree, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`);
 }
 var commentBody = (r, sub = "") => `${marker(sub)}
 ${summaryMarkdown(r)}
@@ -1737,20 +1741,30 @@ function pullRequestNumber(env) {
     return;
   }
 }
+async function setStatus(env, sub, commit, state, description) {
+  const repo = env.GITHUB_REPOSITORY;
+  if (!env.TESNA_GITHUB_TOKEN || !repo || env.TESNA_STATUS === "false")
+    return;
+  const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+  await attempt("set the commit status", "statuses", () => api(env, "POST", `/repos/${repo}/statuses/${commit}`, {
+    state,
+    context: sub ? `Tesna prove (${sub})` : "Tesna prove",
+    description,
+    ...run && { target_url: run }
+  }));
+}
+async function publishStopped(reason, env = process.env, sub = "") {
+  const commit = prHeadSha(env);
+  if (commit)
+    await setStatus(env, sub, commit, "error", clip(reason.split(`
+`)[0]));
+}
 async function publish(r, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
   const number = pullRequestNumber(env);
   if (!env.TESNA_GITHUB_TOKEN || !repo || !number)
     return;
-  if (env.TESNA_STATUS !== "false") {
-    const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
-    await attempt("set the commit status", "statuses", () => api(env, "POST", `/repos/${repo}/statuses/${r.commit}`, {
-      state: r.ok ? "success" : "failure",
-      context: sub ? `Tesna prove (${sub})` : "Tesna prove",
-      description: statusDescription(r),
-      ...run && { target_url: run }
-    }));
-  }
+  await setStatus(env, sub, r.commit, r.ok ? "success" : "failure", statusDescription(r));
   if (env.TESNA_COMMENT !== "false") {
     await attempt("write the pull request comment", "pull-requests", async () => {
       const base = `/repos/${repo}/issues`;
@@ -2120,7 +2134,7 @@ function progress(stream, live = true) {
   };
 }
 var NOT_PROVEN = "   not proven";
-var clip = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s;
+var clip2 = (s, width) => s.length > width ? `${s.slice(0, Math.max(0, width - 1))}…` : s;
 function wrap(text, width) {
   const lines = [];
   let line = "";
@@ -2149,13 +2163,13 @@ function renderReport(r, { color, width }) {
     const rows = r.verdicts.filter((v) => v.story === story);
     if (!rows.length)
       continue;
-    lines.push("", paint(clip(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
+    lines.push("", paint(clip2(`${story}  ${rows[0].story_title ?? ""}`.trim(), width), 1));
     for (const v of rows) {
       const [glyph, code] = STYLE[v.verdict];
-      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome2(v)}${tail(v)}` : ""}`.trimEnd());
+      lines.push(`  ${paint(`${glyph} ${word(v).padEnd(wordW)}`, code)}  ${clip2(v.title, titleW).padEnd(titleW)}${outW ? `  ${outcome2(v)}${tail(v)}` : ""}`.trimEnd());
       for (const line of (v.message ?? "").split(`
 `).filter(Boolean))
-        lines.push(paint(`      ${clip(line, width - 6)}`, 2));
+        lines.push(paint(`      ${clip2(line, width - 6)}`, 2));
       for (const line of wrap(v.advice ?? "", width - 6))
         lines.push(paint(`      ${line}`, 2));
     }
@@ -2163,9 +2177,9 @@ function renderReport(r, { color, width }) {
   if (r.flags?.length) {
     lines.push("", paint(flagsTitle(r.flags), 1));
     for (const f of r.flags)
-      lines.push(`  ! ${f.file}`, paint(`      ${clip(f.detail, width - 6)}`, 2));
+      lines.push(`  ! ${f.file}`, paint(`      ${clip2(f.detail, width - 6)}`, 2));
   }
-  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.problems.length && t.assumed ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
+  lines.push("", t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.problems.length && t.assumed || t.unagreed.length ? "" : ": failed before your change, pass with it"}.` : "No agreed tests to prove yet.");
   if (t.assumed)
     lines.push(assumedNote(t));
   if (t.guard)
@@ -3198,6 +3212,10 @@ async function prove(keys, values, json) {
   const live = progress(process.stderr, !values.verbose);
   try {
     return await proveWith(keys, values, json, live);
+  } catch (e) {
+    const { sub } = await findConfig().catch(() => ({ sub: "" }));
+    await publishStopped(e instanceof Error ? e.message : String(e), process.env, sub);
+    throw e;
   } finally {
     live.stop();
   }
@@ -3329,7 +3347,7 @@ async function proveRun(plan, values, json, live) {
   const verdicts = withFailures(settle(judge(cases, proof.before, proof.after), proof.reruns), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
-  const ok = verdicts.length > 0 && verdicts.every(isOk);
+  const ok = passes(verdicts);
   const token = local ? undefined : (await settings()).token;
   const commit = !local && prHeadSha() || proof.head;
   const envName = values.env ?? config.env ?? "Web";
@@ -3370,7 +3388,7 @@ async function proveRun(plan, values, json, live) {
       const storyVerdicts = verdicts.filter((v) => v.story === story);
       if (!storyVerdicts.length)
         continue;
-      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: storyVerdicts.every(isOk) };
+      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: passes(storyVerdicts) };
       try {
         const res = await request(`/api/v1/stories/${encodeURIComponent(story)}/artifacts`, {
           method: "POST",

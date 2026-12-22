@@ -10,9 +10,9 @@ import { check } from "./check.ts";
 import { carriesBinding, ciMode, tesnaWorkflow, WORKFLOW, withBinding, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
-import { publish } from "./github.ts";
+import { publish, publishStopped } from "./github.ts";
 import { artifactIdentifier, overallProof, renderHtmlReport } from "./html-report.ts";
-import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, passes, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { BINDING_HEADER, clearPending, errorText, fetchSameOrigin, githubToken, INIT_CI, type Keyless, keylessSetup, keyReason, oidcAvailable, refuseInsecure, refusalError, repositoryFromRemote, repositoryOk } from "./keyless.ts";
 import { progress, renderReport, useColor } from "./report.ts";
 import { configFlags, tamperFlags, workflowFlags } from "./tamper.ts";
@@ -948,6 +948,10 @@ async function prove(keys: string[], values: ProveValues, json: boolean) {
   const live = progress(process.stderr, !values.verbose);
   try {
     return await proveWith(keys, values, json, live);
+  } catch (e) {
+    const { sub } = await findConfig().catch(() => ({ sub: "" }));
+    await publishStopped(e instanceof Error ? e.message : String(e), process.env, sub);
+    throw e;
   } finally {
     live.stop();
   }
@@ -1090,7 +1094,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
   const verdicts = withFailures(settle(judge(cases, proof.before, proof.after), proof.reruns), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
-  const ok = verdicts.length > 0 && verdicts.every(isOk);
+  const ok = passes(verdicts);
 
   const token = local ? undefined : (await settings()).token;
   const commit = (!local && prHeadSha()) || proof.head;
@@ -1136,7 +1140,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
     for (const story of wanted) {
       const storyVerdicts = verdicts.filter((v) => v.story === story);
       if (!storyVerdicts.length) continue;
-      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: storyVerdicts.every(isOk) };
+      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: passes(storyVerdicts) };
       try {
         const res = await request(
           `/api/v1/stories/${encodeURIComponent(story)}/artifacts`,
