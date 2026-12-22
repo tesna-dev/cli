@@ -27,13 +27,14 @@ export function artifactTitle(r: Result, sub = "") {
 
 export type OverallProof = "proven" | "guard" | "proves_nothing" | "no_baseline" | "flaky" | "fails" | "not_run";
 
-export function overallProof(verdicts: Verdict[]): OverallProof {
+export function overallProof(verdicts: Verdict[]): OverallProof | undefined {
   if (!verdicts.length) return "not_run";
   if (verdicts.some((v) => v.verdict === "fails")) return "fails";
   if (verdicts.some((v) => v.verdict === "flaky")) return "flaky";
   if (verdicts.some((v) => v.verdict === "proves_nothing")) return "proves_nothing";
   if (verdicts.some((v) => v.verdict === "no_baseline")) return "no_baseline";
   if (verdicts.some((v) => v.verdict === "not_run" || v.verdict === "not_automated")) return "not_run";
+  if (tally(verdicts).unagreed.length) return undefined;
   if (verdicts.some((v) => v.verdict === "proven")) return "proven";
   return "guard";
 }
@@ -63,7 +64,7 @@ export function renderHtmlReport(r: Result, options: { sub?: string; env?: strin
   const t = tally(r.verdicts);
   const overall = overallProof(r.verdicts);
   const ok = r.ok ?? passes(r.verdicts);
-  const state = ok ? "Proven" : t.unagreed.length && !t.problems.length ? "not agreed yet" : overall.replaceAll("_", " ");
+  const state = ok ? "Proven" : (overall?.replaceAll("_", " ") ?? "not agreed yet");
   const sub = options.sub ?? "";
   const envName = options.env ?? "Web";
   const headShort = r.commit.slice(0, 7);

@@ -690,7 +690,8 @@ function tally(verdicts) {
   };
 }
 var passes = (verdicts) => verdicts.length > 0 && verdicts.every(isOk) && !tally(verdicts).unagreed.length;
-var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. ${t.unagreed.length ? `${t.unagreed.join(" and ")} ${t.unagreed.length === 1 ? "has" : "have"} no agreed test case to prove, so prove does not pass. ` : ""}Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}${t.unagreed.length ? ", then run prove again" : ""}`;
+var list = (items) => new Intl.ListFormat("en").format(items);
+var assumedNote = (t, quote = "") => `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. ${t.unagreed.length ? `${list(t.unagreed)} ${t.unagreed.length === 1 ? "has" : "have"} no agreed test case to prove, so prove does not pass. ` : ""}Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${list(t.agree.map((c) => `${quote}${c}${quote}`))}${t.unagreed.length ? ", then run prove again" : ""}`;
 var flagsTitle = (flags) => flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look";
 function summaryMarkdown(r) {
   const t = tally(r.verdicts);
@@ -835,8 +836,8 @@ async function packageDirs() {
   return found.split(`
 `).filter(Boolean).map((f) => join3(root, dirname2(f)));
 }
-function holdReason(list, open, total, notes, n, of) {
-  const names = list.join(", ");
+function holdReason(list2, open, total, notes, n, of) {
+  const names = list2.join(", ");
   const lines = open.map((r) => `- ${describe(r)}: ${LABEL2[r.status]}`);
   if (of > 1 && n >= of)
     return [
@@ -854,7 +855,7 @@ function holdReason(list, open, total, notes, n, of) {
     ...notes,
     `If you only answered a question or are waiting for the user, or the person told you to stop or not to write tests, say so and stop: ${left ? `this check sends you back ${left === 1 ? "one more time" : `${left} more times`} at most` : "this check will not ask again right away"}.`,
     "Otherwise write or fix the code and the tests (put each test key in its test's name). Do not change, delete or weaken an agreed test to get green; propose the change in Tesna instead.",
-    `Then run \`${CLI} check ${list.join(" ")}\` until it passes. Before you open a pull request, commit and run \`${CLI} prove ${list.join(" ")}\`.`
+    `Then run \`${CLI} check ${list2.join(" ")}\` until it passes. Before you open a pull request, commit and run \`${CLI} prove ${list2.join(" ")}\`.`
   ].join(`
 `);
 }
@@ -885,10 +886,10 @@ async function hook(keys, opts) {
         notes.add(part.note);
     }
     const open = rows.filter((r) => r.status !== "passing");
-    const list = [...new Set(stories)];
-    const state = [...list].sort().join(",");
+    const list2 = [...new Set(stories)];
+    const state = [...list2].sort().join(",");
     if (!open.length) {
-      if (session && list.length)
+      if (session && list2.length)
         await clear(session, state).catch(() => {});
       return EXIT.ok;
     }
@@ -902,7 +903,7 @@ async function hook(keys, opts) {
     if (n === undefined && input.stop_hook_active)
       return EXIT.ok;
     const of = n === undefined ? 1 : TRIES;
-    console.log(JSON.stringify({ decision: "block", reason: holdReason(list, open, rows.length, notes, n ?? 1, of) }));
+    console.log(JSON.stringify({ decision: "block", reason: holdReason(list2, open, rows.length, notes, n ?? 1, of) }));
   } catch {}
   return EXIT.ok;
 }
@@ -927,14 +928,14 @@ async function check(keys, opts) {
     ${r.test_key ?? "no test key"}: ${LABEL2[r.status]}`);
   if (note)
     console.log(note);
-  const list = stories.join(" ");
+  const list2 = stories.join(" ");
   if (!rows.length)
-    console.log(`${list} has no test cases to check.`);
+    console.log(`${list2} has no test cases to check.`);
   else if (ok)
-    console.log(`All ${rows.length} test cases of ${list} have a passing test. Before you open a pull request: ${CLI} prove ${list}`);
+    console.log(`All ${rows.length} test cases of ${list2} have a passing test. Before you open a pull request: ${CLI} prove ${list2}`);
   else
     console.log(`
-${rows.length - open.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list}`);
+${rows.length - open.length} of ${rows.length} test cases have a passing test. Fix the rest, then run: ${CLI} check ${list2}`);
   return ok ? EXIT.ok : EXIT.failed;
 }
 
@@ -1520,6 +1521,8 @@ function overallProof(verdicts) {
     return "no_baseline";
   if (verdicts.some((v) => v.verdict === "not_run" || v.verdict === "not_automated"))
     return "not_run";
+  if (tally(verdicts).unagreed.length)
+    return;
   if (verdicts.some((v) => v.verdict === "proven"))
     return "proven";
   return "guard";
@@ -1555,7 +1558,7 @@ function renderHtmlReport(r, options = {}) {
   const t = tally(r.verdicts);
   const overall = overallProof(r.verdicts);
   const ok = r.ok ?? passes(r.verdicts);
-  const state = ok ? "Proven" : t.unagreed.length && !t.problems.length ? "not agreed yet" : overall.replaceAll("_", " ");
+  const state = ok ? "Proven" : overall?.replaceAll("_", " ") ?? "not agreed yet";
   const sub = options.sub ?? "";
   const envName = options.env ?? "Web";
   const headShort = r.commit.slice(0, 7);
@@ -1755,9 +1758,10 @@ async function setStatus(env, sub, commit, state, description) {
 }
 async function publishStopped(reason, env = process.env, sub = "") {
   const commit = prHeadSha(env);
+  const line = reason.match(/^(?:fatal|error): .+/m)?.[0] ?? reason.split(`
+`)[0];
   if (commit)
-    await setStatus(env, sub, commit, "error", clip(reason.split(`
-`)[0]));
+    await setStatus(env, sub, commit, "error", clip(line.replace(/\w+:\/\/\S*[^\s.,;:)'"]/g, "[address]")));
 }
 async function publish(r, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
@@ -1821,9 +1825,9 @@ function errorText(body) {
 }
 var LOCAL_HOST = /^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/;
 function refuseInsecure(url) {
-  const { protocol, hostname } = new URL(url);
+  const { protocol, hostname, origin } = new URL(url);
   if (protocol === "http:" && !LOCAL_HOST.test(hostname)) {
-    throw new CliError(`Keyless CI won't send GitHub's identity token or a binding code over plain http to ${hostname}. Set TESNA_URL to its https address.`, EXIT.usage);
+    throw new CliError(`Keyless CI won't send GitHub's identity token or a binding code over plain http to ${origin}. Set TESNA_URL to its https address.`, EXIT.usage);
   }
 }
 async function fetchSameOrigin(url, init) {
@@ -2977,12 +2981,13 @@ function gitRoot() {
 }
 async function findConfig() {
   const root = gitRoot();
+  const sub = (dir2) => root ? relative2(root, dir2).split(sep).join("/") : "";
   for (let dir2 = process.cwd();; dir2 = dirname5(dir2)) {
     const text = await readText(join8(dir2, "tesna.yaml"));
     if (text !== null)
-      return { config: parseYaml(text), dir: dir2, sub: root ? relative2(root, dir2).split(sep).join("/") : "" };
+      return { config: parseYaml(text), dir: dir2, sub: sub(dir2) };
     if (dir2 === root || dirname5(dir2) === dir2)
-      return { config: parseYaml(""), dir: process.cwd(), sub: "" };
+      return { config: parseYaml(""), dir: process.cwd(), sub: sub(process.cwd()) };
   }
 }
 async function projectFromYaml() {

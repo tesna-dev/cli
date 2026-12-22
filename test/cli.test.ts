@@ -356,7 +356,9 @@ async function provedRepo(
             { title: "Rejects an expired card", test_key: "tes-1.expired" },
             { title: "Pays in full", test_key: "tes-1.full" },
             { title: "Keeps a zero total", test_key: "tes-1.zero" },
-          ].map((t) => (assumed.includes(t.test_key) ? { ...t, assumed: true } : t)),
+          ]
+            .slice(0, req.url?.includes("/TES-2/") ? 2 : 5)
+            .map((t) => (assumed.includes(t.test_key) ? { ...t, assumed: true } : t)),
         }),
       );
     });
@@ -437,7 +439,7 @@ test("prove reports phases on stderr, groups results by story and hides the runn
   });
 });
 
-test("on a pull request that names no story, prove sets the commit status to error with the reason and still exits 2", async () => {
+test("on a pull request, a prove that stops early sets the commit status to error with the reason, under the package's own name, and still exits 2", async () => {
   await provedRepo(async (dir) => {
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: dir, stdio: "ignore" });
     git("checkout", "-q", "-b", "docs", "main");
@@ -448,17 +450,28 @@ test("on a pull request that names no story, prove sets the commit status to err
     Object.assign(process.env, github);
     try {
       await stderrOf(() => assert.rejects(run(["prove"]), (e: { code: number; message: string }) => e.code === EXIT.usage && /^No story to prove/.test(e.message)));
+      await mkdir(join(dir, "packages/web"), { recursive: true });
+      process.chdir(join(dir, "packages/web"));
+      await writeFile("tesna.yaml", "project: TES\n");
+      await assert.rejects(run(["prove"]), /tesna\.yaml has no test command\./);
+      await rm("tesna.yaml");
+      await rm(join(dir, "tesna.yaml"));
+      await assert.rejects(run(["prove"]), /No project\. Run `tesna init` first\./);
     } finally {
       for (const key of Object.keys(github)) delete process.env[key];
       await rm(dirname(event), { recursive: true, force: true });
     }
     const posted = proveRequests.filter((r) => r.url?.startsWith("/repos/"));
-    assert.deepEqual(posted.map((r) => `${r.method} ${r.url}`), ["POST /repos/acme/shop/statuses/abc1234def"]);
+    assert.deepEqual(posted.map((r) => `${r.method} ${r.url}`), Array(3).fill("POST /repos/acme/shop/statuses/abc1234def"));
     assert.deepEqual(JSON.parse(posted[0].body), {
       state: "error",
       context: "Tesna prove",
       description: "No story to prove. Pass keys (tesna prove TES-12), or name the story in the branch or a commit.",
     });
+    assert.deepEqual(posted.slice(1).map((r) => JSON.parse(r.body)).map((b) => [b.context, b.description.split(". ")[0]]), [
+      ["Tesna prove (packages/web)", "tesna.yaml has no test command"],
+      ["Tesna prove (packages/web)", "No project"],
+    ]);
   });
 });
 
@@ -570,6 +583,24 @@ test("prove --html writes a self-contained report and CI syncs commit-pinned HTM
     assert.match(artifacts[0].commit_sha ?? "", /^[0-9a-f]{40}$/);
     assert.match(artifacts[0].body, /^<!doctype html>/);
   });
+});
+
+test("each story's uploaded report carries that story's own verdict, and none when only assumed test cases hold it up", async () => {
+  const uploaded = async (assumed: string[]) => {
+    let reports: (string | undefined)[][] = [];
+    await provedRepo(async (_dir, _uploads, artifacts) => {
+      process.env.TESNA_TOKEN = "tsn_test";
+      try {
+        await stderrOf(() => capture(() => run(["prove", "TES-1", "TES-2"])));
+      } finally {
+        process.env.TESNA_TOKEN = "tsp_test";
+      }
+      reports = artifacts.map((a) => [a.url.split("/")[4], a.proof, a.body.match(/<span class="chip \w+">([^<]*)<\/span>\s*<\/div>\s*<div class="meta">/)?.[1]]);
+    }, assumed);
+    return reports;
+  };
+  assert.deepEqual(await uploaded([]), [["TES-1", "fails", "fails"], ["TES-2", "proven", "Proven"]]);
+  assert.deepEqual(await uploaded(["tes-1.part"]), [["TES-1", "fails", "fails"], ["TES-2", undefined, "not agreed yet"]]);
 });
 
 test("prove says which test cases are assumed, counts only the agreed ones, and judges, uploads and exits as before", async () => {

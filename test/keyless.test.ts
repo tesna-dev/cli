@@ -1301,7 +1301,7 @@ test("keyless auth is refused over plain http to a host that isn't this machine"
   Object.assign(process.env, { ACTIONS_ID_TOKEN_REQUEST_URL: github.url, ACTIONS_ID_TOKEN_REQUEST_TOKEN: "t", TESNA_BINDING: BINDING, TESNA_URL: "http://tesna.example.test" });
   delete process.env.TESNA_TOKEN;
   try {
-    await assert.rejects(request("/api/v1/projects", {}, { keyless: true }), (e: { code: number; message: string }) => e.code === EXIT.usage && e.message === "Keyless CI won't send GitHub's identity token or a binding code over plain http to tesna.example.test. Set TESNA_URL to its https address.");
+    await assert.rejects(request("/api/v1/projects", {}, { keyless: true }), (e: { code: number; message: string }) => e.code === EXIT.usage && e.message === "Keyless CI won't send GitHub's identity token or a binding code over plain http to http://tesna.example.test. Set TESNA_URL to its https address.");
     assert.equal(github.calls.length, 0);
   } finally {
     for (const key of ["ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "TESNA_BINDING"]) delete process.env[key];

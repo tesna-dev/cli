@@ -63,7 +63,7 @@ test("the comment's headline names what is red when the red test case is assumed
   assert.match(failing, /^<!-- tesna-prove -->\n### Tesna prove · 2 of 2 agreed test cases proven · 1 assumed, not agreed yet · 1 fails\n/);
   assert.match(commentBody(result([v("proven", "a"), assumed("proven", "b")])), /· 1 assumed, not agreed yet\n/);
   const two = commentBody({ ...result([assumed("proven", "a"), assumed("fails", "b", "TES-2")]), stories: ["TES-1", "TES-2"] });
-  assert.match(two, /TES-1 and TES-2 have no agreed test case to prove, so prove does not pass\. Once a person says they are right: `tesna agree TES-1` or `tesna agree TES-2`, then run prove again\n/);
+  assert.match(two, /TES-1 and TES-2 have no agreed test case to prove, so prove does not pass\. Once a person says they are right: `tesna agree TES-1` and `tesna agree TES-2`, then run prove again\n/);
 });
 
 test("the comment carries the marker, the verdict table, the flags and a link", () => {
@@ -175,6 +175,24 @@ test("a run that stops before it has verdicts sets the status to error with the 
     });
     assert.equal(gh.calls[1].body.context, "Tesna prove (packages/web)");
     assert.equal(String(gh.calls[1].body.description).length, 140);
+  } finally {
+    gh.server.close();
+  }
+});
+
+test("the public status of a stopped run hides every address, and shows what git said instead of the command", async () => {
+  const gh = await fakeGitHub();
+  const shown = async (reason: string) => {
+    await withEnv(gh.url, { GITHUB_EVENT_NAME: "pull_request" }, (env) => publishStopped(reason, env));
+    return gh.calls.at(-1)!.body.description;
+  };
+  try {
+    assert.equal(await shown("Can't reach Tesna at https://me:s3cr(e)t@tesna.corp:8443/x. Keep working; try again later."), "Can't reach Tesna at [address]. Keep working; try again later.");
+    assert.equal(await shown("Tesna answered with a redirect to another address (http://10.0.0.7). The CLI stopped."), "Tesna answered with a redirect to another address ([address]). The CLI stopped.");
+    assert.equal(
+      await shown("Command failed: git -c core.quotePath=false fetch --no-tags origin main\nremote: denied\nfatal: unable to access 'https://x-access-token:ghs_1@github.com/acme/shop/': The requested URL returned error: 403\n"),
+      "fatal: unable to access '[address]': The requested URL returned error: 403",
+    );
   } finally {
     gh.server.close();
   }

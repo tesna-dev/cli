@@ -121,8 +121,8 @@ Tesna, or tells their agent to run `tesna agree TES-12`. `--json` marks those ve
 
 Assumed test cases are never enough to pass. A story that has any also needs at least one agreed test case that is
 proven; an agreed guard is not enough, because it only shows that nothing broke. Until then `prove` exits `1`, and
-the report, the comment and the commit status say which story to agree. Agree it, then run `prove` again (in CI, run
-the job again).
+the report and the comment say which story to agree. The commit status says it too, unless a test case is red: then it
+names that first. Agree it, then run `prove` again (in CI, run the job again).
 
 Before it calls a test case proven, `prove` runs the test files that hold that case two more times on each side, in
 the same checkouts. It runs again the test files your branch changed, the ones the first run used, or, when the branch
@@ -355,7 +355,8 @@ On a pull request the action also:
 - sets a commit status named `Tesna prove` on the head commit (success or failure, for example
   `3 of 5 agreed tests proven · 1 proves nothing · 1 fails`) that links to the workflow run, so you can require it in
   branch protection. A run that stops before it has verdicts (no story named in the branch or commits, a story Tesna
-  does not know, Tesna out of reach, an install that fails) sets it to error with the reason;
+  does not know, Tesna out of reach, an `install:` command in `tesna.yaml` that fails) sets it to error with the
+  reason. Any address in the reason reads `[address]`, because a status is as public as the repository;
 - writes one pull request comment with the same table as the job summary, and updates that comment in place on
   later runs instead of adding new ones.
 

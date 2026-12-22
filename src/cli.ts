@@ -737,10 +737,11 @@ export function gitRoot() {
 
 export async function findConfig() {
   const root = gitRoot();
+  const sub = (dir: string) => (root ? relative(root, dir).split(sep).join("/") : "");
   for (let dir = process.cwd(); ; dir = dirname(dir)) {
     const text = await readText(join(dir, "tesna.yaml"));
-    if (text !== null) return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
-    if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: "" };
+    if (text !== null) return { config: parseYaml(text), dir, sub: sub(dir) };
+    if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: sub(process.cwd()) };
   }
 }
 

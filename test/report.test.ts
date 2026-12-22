@@ -112,7 +112,7 @@ test("assumed test cases are marked and left out of the agreed count, and the su
       "  · not automated (assumed)  Receipt shows the card",
       "",
       "No agreed tests to prove yet.",
-      "2 test cases are assumed: nobody has agreed them yet. TES-12 and TES-14 have no agreed test case to prove, so prove does not pass. Once a person says they are right: tesna agree TES-12 or tesna agree TES-14, then run prove again",
+      "2 test cases are assumed: nobody has agreed them yet. TES-12 and TES-14 have no agreed test case to prove, so prove does not pass. Once a person says they are right: tesna agree TES-12 and tesna agree TES-14, then run prove again",
       "",
       "Next:",
       "  1 not automated: write the test, then run tesna link <TEST_KEY> <file>",
@@ -150,6 +150,8 @@ test("a story that rests on assumed test cases alone is named, even when another
   const other = { ...v("Receipt shows the card", "proven", "failed", "passed", { assumed: true }), story: "TES-14" };
   const out = renderReport({ ...proven, stories: ["TES-12", "TES-14"], verdicts: [...proven.verdicts, other] }, { color: false, width: 100 });
   assert.match(out, /\n2 of 2 agreed tests proven\.\n1 test case is assumed: nobody has agreed it yet\. TES-14 has no agreed test case to prove, so prove does not pass\. Once a person says it is right: tesna agree TES-14, then run prove again$/);
+  const three = renderReport({ ...proven, stories: ["TES-1", "TES-2", "TES-3"], verdicts: ["TES-1", "TES-2", "TES-3"].map((story) => ({ ...other, story })) }, { color: false, width: 100 });
+  assert.match(three, /\. TES-1, TES-2, and TES-3 have no agreed test case to prove, so prove does not pass\. Once a person says they are right: tesna agree TES-1, tesna agree TES-2, and tesna agree TES-3, then run prove again$/);
 });
 
 test("colour comes only with a terminal and never with NO_COLOR", () => {

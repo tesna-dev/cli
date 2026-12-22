@@ -28,6 +28,11 @@ test("overallProof resolves worst-state precedence", () => {
   assert.equal(overallProof([verdict("proven"), verdict("flaky")]), "flaky");
   assert.equal(overallProof([verdict("proven"), verdict("proves_nothing")]), "proves_nothing");
   assert.equal(overallProof([]), "not_run");
+  const assumed = { assumed: true };
+  assert.equal(overallProof([verdict("proven", assumed)]), undefined);
+  assert.equal(overallProof([verdict("proven", assumed), verdict("guard")]), undefined);
+  assert.equal(overallProof([verdict("proven", assumed), verdict("fails", assumed)]), "fails");
+  assert.equal(overallProof([verdict("proven", assumed), verdict("proven")]), "proven");
 });
 
 test("renderHtmlReport outputs self-contained CSP-safe HTML with escaping and interactive filters", () => {

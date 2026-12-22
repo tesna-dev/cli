@@ -69,7 +69,8 @@ async function setStatus(env: NodeJS.ProcessEnv, sub: string, commit: string, st
 
 export async function publishStopped(reason: string, env = process.env, sub = "") {
   const commit = prHeadSha(env);
-  if (commit) await setStatus(env, sub, commit, "error", clip(reason.split("\n")[0]));
+  const line = reason.match(/^(?:fatal|error): .+/m)?.[0] ?? reason.split("\n")[0];
+  if (commit) await setStatus(env, sub, commit, "error", clip(line.replace(/\w+:\/\/\S*[^\s.,;:)'"]/g, "[address]")));
 }
 
 export async function publish(r: Result, env = process.env, sub = "") {
