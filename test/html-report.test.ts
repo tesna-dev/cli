@@ -28,6 +28,11 @@ test("overallProof resolves worst-state precedence", () => {
   assert.equal(overallProof([verdict("proven"), verdict("flaky")]), "flaky");
   assert.equal(overallProof([verdict("proven"), verdict("proves_nothing")]), "proves_nothing");
   assert.equal(overallProof([]), "not_run");
+  const assumed = { assumed: true };
+  assert.equal(overallProof([verdict("proven", assumed)]), undefined);
+  assert.equal(overallProof([verdict("proven", assumed), verdict("guard")]), undefined);
+  assert.equal(overallProof([verdict("proven", assumed), verdict("fails", assumed)]), "fails");
+  assert.equal(overallProof([verdict("proven", assumed), verdict("proven")]), "proven");
 });
 
 test("renderHtmlReport outputs self-contained CSP-safe HTML with escaping and interactive filters", () => {
@@ -56,6 +61,15 @@ test("renderHtmlReport outputs self-contained CSP-safe HTML with escaping and in
   assert.match(html, /Base ae7e554 → PR c83b763/);
   // Must remain strictly self-contained (no external asset URLs for CSP default-src 'none')
   assert.doesNotMatch(html, /https?:\/\//);
+});
+
+test("a report whose test cases are only assumed never says proven at the top", () => {
+  const report = (verdicts: Verdict[]) => renderHtmlReport({ commit: "c83b763a1b2c", stories: ["CHE-1"], verdicts }).match(/<header[\s\S]*<\/header>/)![0];
+  const assumed = report([verdict("proven", { assumed: true })]);
+  assert.match(assumed, /<span class="chip warn">not agreed yet<\/span>/);
+  assert.match(assumed, /<span>No agreed tests to prove yet<\/span>/);
+  assert.match(report([verdict("proven", { assumed: true }), verdict("fails", { assumed: true })]), /<span class="chip fail">fails<\/span>/);
+  assert.match(report([verdict("proven"), verdict("proven", { assumed: true })]), /<span class="chip pass">Proven<\/span>/);
 });
 
 test("artifactTitle summarizes stories and ratio within 140 chars", () => {

@@ -1,14 +1,16 @@
 import { readFileSync } from "node:fs";
 import { artifactIdentifier, renderHtmlReport } from "./html-report.ts";
-import { type Result, summaryMarkdown, tally } from "./prove.ts";
+import { passes, prHeadSha, type Result, summaryMarkdown, tally } from "./prove.ts";
 
 export const marker = (sub = "") => `<!-- tesna-prove${sub && ` ${sub}`} -->`;
 
+const clip = (text: string) => (text.length > 140 ? `${text.slice(0, 139)}…` : text);
+
 export function statusDescription(r: Result) {
   const t = tally(r.verdicts);
-  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && !t.problems.length ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
-  const text = `${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`;
-  return text.length > 140 ? `${text.slice(0, 139)}…` : text;
+  const head = t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven${t.total && passes(r.verdicts) ? ": failed before, pass after" : ""}` : t.agreed ? "No agreed tests to prove yet" : "No agreed tests yet";
+  const agree = !t.problems.length && t.unagreed.length && `agree ${t.unagreed.join(", ")} in Tesna, then run this again`;
+  return clip(`${head}${[t.assumed && `${t.assumed} assumed, not agreed yet`, agree, ...t.problems.map((p) => p.text), t.guard].filter(Boolean).map((s) => ` · ${s}`).join("")}`);
 }
 
 export const commentBody = (r: Result, sub = "") => `${marker(sub)}\n${summaryMarkdown(r)}\n<sub>Checked by [Tesna](https://tesna.dev).</sub>\n`;
@@ -51,21 +53,34 @@ function pullRequestNumber(env: NodeJS.ProcessEnv) {
   }
 }
 
+async function setStatus(env: NodeJS.ProcessEnv, sub: string, commit: string, state: "success" | "failure" | "error", description: string) {
+  const repo = env.GITHUB_REPOSITORY;
+  if (!env.TESNA_GITHUB_TOKEN || !repo || env.TESNA_STATUS === "false") return;
+  const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
+  await attempt("set the commit status", "statuses", () =>
+    api(env, "POST", `/repos/${repo}/statuses/${commit}`, {
+      state,
+      context: sub ? `Tesna prove (${sub})` : "Tesna prove",
+      description,
+      ...(run && { target_url: run }),
+    }),
+  );
+}
+
+export async function publishStopped(reason: string, env = process.env, sub = "") {
+  const commit = prHeadSha(env);
+  if (!commit) return;
+  const own = env.TESNA_URL?.replace(/\/+$/, "");
+  const [line] = (own ? reason.replaceAll(own, "[address]") : reason).split("\n");
+  const shown = line.startsWith("Command failed: ") ? "A git command failed, so there is no result. The job log shows it." : line;
+  await setStatus(env, sub, commit, "error", clip(shown.replace(/\w+:\/\/\S*[^\s.,;:)'"`]/g, "[address]")));
+}
+
 export async function publish(r: Result, env = process.env, sub = "") {
   const repo = env.GITHUB_REPOSITORY;
   const number = pullRequestNumber(env);
   if (!env.TESNA_GITHUB_TOKEN || !repo || !number) return;
-  if (env.TESNA_STATUS !== "false") {
-    const run = env.GITHUB_RUN_ID && `${env.GITHUB_SERVER_URL || "https://github.com"}/${repo}/actions/runs/${env.GITHUB_RUN_ID}`;
-    await attempt("set the commit status", "statuses", () =>
-      api(env, "POST", `/repos/${repo}/statuses/${r.commit}`, {
-        state: r.ok ? "success" : "failure",
-        context: sub ? `Tesna prove (${sub})` : "Tesna prove",
-        description: statusDescription(r),
-        ...(run && { target_url: run }),
-      }),
-    );
-  }
+  await setStatus(env, sub, r.commit, r.ok ? "success" : "failure", statusDescription(r));
   if (env.TESNA_COMMENT !== "false") {
     await attempt("write the pull request comment", "pull-requests", async () => {
       const base = `/repos/${repo}/issues`;

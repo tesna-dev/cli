@@ -38,7 +38,7 @@ inputs:
     required: false
     default: ${{ github.token }}
   status:
-    description: Set a Tesna prove commit status on the pull request's head commit.
+    description: Set a Tesna prove commit status on the pull request's head commit, also when the run stops before it has verdicts.
     required: false
     default: "true"
   comment:

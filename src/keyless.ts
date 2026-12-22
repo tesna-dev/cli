@@ -42,9 +42,9 @@ export function errorText(body: { error?: unknown }) {
 const LOCAL_HOST = /^(?:localhost|\[::1\]|127(?:\.\d{1,3}){3})$/;
 
 export function refuseInsecure(url: string) {
-  const { protocol, hostname } = new URL(url);
+  const { protocol, hostname, origin } = new URL(url);
   if (protocol === "http:" && !LOCAL_HOST.test(hostname)) {
-    throw new CliError(`Keyless CI won't send GitHub's identity token or a binding code over plain http to ${hostname}. Set TESNA_URL to its https address.`, EXIT.usage);
+    throw new CliError(`Keyless CI won't send GitHub's identity token or a binding code over plain http to ${origin}. Set TESNA_URL to its https address.`, EXIT.usage);
   }
 }
 

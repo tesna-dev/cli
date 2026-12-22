@@ -1,4 +1,4 @@
-import { assumedNote, isOk, labelOf, type Result, tally, type Verdict } from "./prove.ts";
+import { assumedNote, isOk, labelOf, passes, type Result, tally, type Verdict } from "./prove.ts";
 
 const esc = (s: string) =>
   s
@@ -27,13 +27,14 @@ export function artifactTitle(r: Result, sub = "") {
 
 export type OverallProof = "proven" | "guard" | "proves_nothing" | "no_baseline" | "flaky" | "fails" | "not_run";
 
-export function overallProof(verdicts: Verdict[]): OverallProof {
+export function overallProof(verdicts: Verdict[]): OverallProof | undefined {
   if (!verdicts.length) return "not_run";
   if (verdicts.some((v) => v.verdict === "fails")) return "fails";
   if (verdicts.some((v) => v.verdict === "flaky")) return "flaky";
   if (verdicts.some((v) => v.verdict === "proves_nothing")) return "proves_nothing";
   if (verdicts.some((v) => v.verdict === "no_baseline")) return "no_baseline";
   if (verdicts.some((v) => v.verdict === "not_run" || v.verdict === "not_automated")) return "not_run";
+  if (tally(verdicts).unagreed.length) return undefined;
   if (verdicts.some((v) => v.verdict === "proven")) return "proven";
   return "guard";
 }
@@ -62,7 +63,8 @@ function verdictChip(v: Verdict) {
 export function renderHtmlReport(r: Result, options: { sub?: string; env?: string } = {}) {
   const t = tally(r.verdicts);
   const overall = overallProof(r.verdicts);
-  const ok = Boolean(r.ok ?? (r.verdicts.length > 0 && r.verdicts.every(isOk)));
+  const ok = r.ok ?? passes(r.verdicts);
+  const state = ok ? "Proven" : (overall?.replaceAll("_", " ") ?? "not agreed yet");
   const sub = options.sub ?? "";
   const envName = options.env ?? "Web";
   const headShort = r.commit.slice(0, 7);
@@ -158,14 +160,14 @@ tr:last-child td{border-bottom:none}
     <div>
       <div class="h-row">
         <h1>Tesna prove${sub ? ` · ${esc(sub)}` : ""}${r.stories.length ? ` · ${esc(r.stories.join(", "))}` : ""}</h1>
-        <span class="chip ${ok ? "pass" : overall === "fails" ? "fail" : "warn"}">${ok ? "Proven" : esc(overall.replaceAll("_", " "))}</span>
+        <span class="chip ${ok ? "pass" : overall === "fails" ? "fail" : "warn"}">${esc(state)}</span>
       </div>
       <div class="meta">
         <span>${baseShort ? `Base ${esc(baseShort)} → ` : ""}PR ${esc(headShort)}</span>
         <span>·</span>
         <span>${esc(envName)}</span>
         <span>·</span>
-        <span>${t.proven} of ${t.total} agreed tests proven${t.guard ? ` · ${esc(t.guard)}` : ""}</span>
+        <span>${t.total || !t.assumed ? `${t.proven} of ${t.total} agreed tests proven` : "No agreed tests to prove yet"}${t.guard ? ` · ${esc(t.guard)}` : ""}</span>
       </div>
     </div>
   </header>

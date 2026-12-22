@@ -598,11 +598,16 @@ export function tally(verdicts: Verdict[]) {
     agreed: agreed.length,
     assumed: assumed.length,
     agree: [...new Set(assumed.map((v) => v.story))].map((s) => `tesna agree ${s}`),
+    unagreed: [...new Set(assumed.map((v) => v.story))].filter((s) => !agreed.some((v) => v.story === s && v.verdict !== "guard")),
   };
 }
 
+export const passes = (verdicts: Verdict[]) => verdicts.length > 0 && verdicts.every(isOk) && !tally(verdicts).unagreed.length;
+
+const list = (items: string[]) => new Intl.ListFormat("en").format(items);
+
 export const assumedNote = (t: ReturnType<typeof tally>, quote = "") =>
-  `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${t.agree.map((c) => `${quote}${c}${quote}`).join(" or ")}`;
+  `${t.assumed} test case${t.assumed === 1 ? " is" : "s are"} assumed: nobody has agreed ${t.assumed === 1 ? "it" : "them"} yet. ${t.unagreed.length ? `${list(t.unagreed)} ${t.unagreed.length === 1 ? "has" : "have"} no agreed test case to prove, so prove does not pass. ` : ""}Once a person says ${t.assumed === 1 ? "it is" : "they are"} right: ${list(t.agree.map((c) => `${quote}${c}${quote}`))}${t.unagreed.length ? ", then run prove again" : ""}`;
 
 export const flagsTitle = (flags: Flag[]) => (flags.some((f) => f.kind === "workflow_changed" || f.kind === "config_changed") ? "Changed files worth a look" : "Changed tests worth a look");
 

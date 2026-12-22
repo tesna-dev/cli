@@ -10,9 +10,9 @@ import { check } from "./check.ts";
 import { carriesBinding, ciMode, tesnaWorkflow, WORKFLOW, withBinding, workflow, workflowPath } from "./ci.ts";
 import { createDemo, DEMO_STORY, DEMO_VERDICTS } from "./demo.ts";
 import { doctor } from "./doctor.ts";
-import { publish } from "./github.ts";
+import { publish, publishStopped } from "./github.ts";
 import { artifactIdentifier, overallProof, renderHtmlReport } from "./html-report.ts";
-import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
+import { type Case, DEFAULT_TESTS, detectRunner, e2eReport, frameworkOf, git, globToRegex, isOk, judge, labelOf, parseYaml, passes, prHeadSha, proveCommit, runCounts, setYamlKey, settle, storyKeys, summaryMarkdown, TEST_EXAMPLES, withFailures } from "./prove.ts";
 import { BINDING_HEADER, clearPending, errorText, fetchSameOrigin, githubToken, INIT_CI, type Keyless, keylessSetup, keyReason, oidcAvailable, refuseInsecure, refusalError, repositoryFromRemote, repositoryOk } from "./keyless.ts";
 import { progress, renderReport, useColor } from "./report.ts";
 import { configFlags, tamperFlags, workflowFlags } from "./tamper.ts";
@@ -473,7 +473,7 @@ async function init(project: string | undefined, json: boolean, opts: { hooks: b
     if (hookChange.text !== null) writes.push({ path: hookPath, text: hookChange.text });
     hookFile = { file: shown(hookPath), added: hookChange.text !== null, created: hookChange.added, replaced: hookChange.replaced, removed: hookChange.removed, custom: hookChange.custom, kept: hookChange.kept };
   }
-  const sub = root ? relative(root, process.cwd()).split(sep).join("/") : "";
+  const sub = packagePath(process.cwd(), root);
   const existingWorkflow = root ? tesnaWorkflow(root, sub) : undefined;
   const existingText = root && existingWorkflow ? ((await readText(join(root, existingWorkflow))) ?? "") : "";
   const existingMode = existingWorkflow ? ciMode(existingText) : undefined;
@@ -735,11 +735,13 @@ export function gitRoot() {
   }
 }
 
+const packagePath = (dir: string, root = gitRoot()) => (root ? relative(root, dir).split(sep).join("/") : "");
+
 export async function findConfig() {
   const root = gitRoot();
   for (let dir = process.cwd(); ; dir = dirname(dir)) {
     const text = await readText(join(dir, "tesna.yaml"));
-    if (text !== null) return { config: parseYaml(text), dir, sub: root ? relative(root, dir).split(sep).join("/") : "" };
+    if (text !== null) return { config: parseYaml(text), dir, sub: packagePath(dir, root) };
     if (dir === root || dirname(dir) === dir) return { config: parseYaml(""), dir: process.cwd(), sub: "" };
   }
 }
@@ -948,6 +950,10 @@ async function prove(keys: string[], values: ProveValues, json: boolean) {
   const live = progress(process.stderr, !values.verbose);
   try {
     return await proveWith(keys, values, json, live);
+  } catch (e) {
+    const { dir } = await findConfig().catch(() => ({ dir: process.cwd() }));
+    await publishStopped(e instanceof Error ? e.message : String(e), process.env, packagePath(dir));
+    throw e;
   } finally {
     live.stop();
   }
@@ -1090,7 +1096,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
   const verdicts = withFailures(settle(judge(cases, proof.before, proof.after), proof.reruns), proof.failures, proof.baseFailures);
   const automated = verdicts.filter((v) => v.verdict !== "not_automated");
   const reportable = automated.filter((v) => v.after && v.after !== "missing");
-  const ok = verdicts.length > 0 && verdicts.every(isOk);
+  const ok = passes(verdicts);
 
   const token = local ? undefined : (await settings()).token;
   const commit = (!local && prHeadSha()) || proof.head;
@@ -1136,7 +1142,7 @@ async function proveRun(plan: ProvePlan, values: ProveValues, json: boolean, liv
     for (const story of wanted) {
       const storyVerdicts = verdicts.filter((v) => v.story === story);
       if (!storyVerdicts.length) continue;
-      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: storyVerdicts.every(isOk) };
+      const storyResult = { ...result, stories: [story], verdicts: storyVerdicts, ok: passes(storyVerdicts) };
       try {
         const res = await request(
           `/api/v1/stories/${encodeURIComponent(story)}/artifacts`,
